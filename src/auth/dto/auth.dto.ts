@@ -21,6 +21,18 @@ export class SignupDto {
 
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(120)
   locationName?: string;
+
+  /** Where the business is (ISO code, e.g. NG, GH, KE). Sets the currency, timezone and phone format. Defaults to the server's DEFAULT_COUNTRY. */
+  @IsOptional() @Matches(/^[A-Za-z]{2}$/, { message: 'countryCode must be a 2-letter country code like NG' })
+  countryCode?: string;
+
+  /** ISO 4217, e.g. NGN. Only needed where the country has no default. */
+  @IsOptional() @Matches(/^[A-Za-z]{3}$/, { message: 'currency must be a 3-letter code like NGN' })
+  currency?: string;
+
+  /** IANA timezone, e.g. Africa/Lagos. Only needed where the country has no default. */
+  @IsOptional() @IsString() @MaxLength(60)
+  timezone?: string;
 }
 
 export class LoginDto {
@@ -30,6 +42,10 @@ export class LoginDto {
 
   @IsString() @IsNotEmpty() @MaxLength(128)
   password!: string;
+
+  /** For phone numbers typed without a country code: the app's country (ISO code). Defaults to the server's DEFAULT_COUNTRY. */
+  @IsOptional() @Matches(/^[A-Za-z]{2}$/, { message: 'countryCode must be a 2-letter country code like NG' })
+  countryCode?: string;
 }
 
 export class RefreshDto {

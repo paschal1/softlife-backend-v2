@@ -13,8 +13,8 @@ import {
   Min,
 } from 'class-validator';
 
-/** Largest amount accepted in one field: ₦10 billion. Catches naira-vs-kobo mix-ups early. */
-const MAX_KOBO = 1_000_000_000_000;
+/** Largest amount accepted in one field (10 billion major units). Catches major-vs-minor unit mix-ups early. */
+const MAX_MINOR = 1_000_000_000_000;
 
 // ─── Requests ───────────────────────────────────────────────────────────────────
 
@@ -28,9 +28,9 @@ export class CreateRegisterDto {
 }
 
 export class ClockInDto {
-  /** Cash in the till at the start of the shift, in kobo (₦5,000 = 500000). */
-  @IsInt() @Min(0) @Max(MAX_KOBO)
-  openingFloatKobo!: number;
+  /** Cash in the till at the start of the shift, in minor units (e.g. ₦5,000 = 500000). */
+  @IsInt() @Min(0) @Max(MAX_MINOR)
+  openingFloatMinor!: number;
 
   /**
    * Optional client-generated UUIDv7 for this session. Retrying with the same id
@@ -49,9 +49,9 @@ export class CreateCashMovementDto {
   @IsIn(MANUAL_CASH_MOVEMENTS)
   kind!: ManualCashMovement;
 
-  /** Always positive, in kobo. Direction comes from `kind`. */
-  @IsInt() @Min(1) @Max(MAX_KOBO)
-  amountKobo!: number;
+  /** Always positive, in minor units. Direction comes from `kind`. */
+  @IsInt() @Min(1) @Max(MAX_MINOR)
+  amountMinor!: number;
 
   /** Required. e.g. "Diesel for generator", "Change from owner". */
   @IsString() @IsNotEmpty() @MaxLength(300)
@@ -63,9 +63,9 @@ export class CreateCashMovementDto {
 }
 
 export class CloseSessionDto {
-  /** Cash physically counted in the till at end of shift, in kobo. */
-  @IsInt() @Min(0) @Max(MAX_KOBO)
-  countedCashKobo!: number;
+  /** Cash physically counted in the till at end of shift, in minor units. */
+  @IsInt() @Min(0) @Max(MAX_MINOR)
+  countedCashMinor!: number;
 
   /** Staff explanation, especially useful when there is a variance. */
   @IsOptional() @IsString() @MaxLength(500)
@@ -116,7 +116,7 @@ export class RegisterCurrentSessionDto {
   staffId!: string;
   staffName!: string;
   openedAt!: Date;
-  openingFloatKobo!: number;
+  openingFloatMinor!: number;
 }
 
 export class RegisterStatusDto {
@@ -136,19 +136,19 @@ export class RegisterStatusDto {
 }
 
 export class CashBreakdownDto {
-  openingFloatKobo!: number;
-  payInsKobo!: number;
+  openingFloatMinor!: number;
+  payInsMinor!: number;
   /** Positive magnitude of cash paid out. */
-  payOutsKobo!: number;
-  cashSalesKobo!: number;
+  payOutsMinor!: number;
+  cashSalesMinor!: number;
   /** Positive magnitude of cash refunded. */
-  cashRefundsKobo!: number;
-  walletTopUpsKobo!: number;
-  debtRepaymentsKobo!: number;
+  cashRefundsMinor!: number;
+  walletTopUpsMinor!: number;
+  debtRepaymentsMinor!: number;
   /** Cash handed in by drivers from pay-on-delivery orders. */
-  deliveryCashKobo!: number;
+  deliveryCashMinor!: number;
   /** What should be in the till now: all cash in minus all cash out. */
-  expectedCashKobo!: number;
+  expectedCashMinor!: number;
 }
 
 export class RegisterSessionSummaryDto {
@@ -162,7 +162,7 @@ export class RegisterSessionSummaryDto {
   @ApiProperty({ enum: ['open', 'closed'] })
   status!: 'open' | 'closed';
 
-  openingFloatKobo!: number;
+  openingFloatMinor!: number;
   openedAt!: Date;
 
   @ApiProperty({ type: Date, nullable: true })
@@ -172,14 +172,14 @@ export class RegisterSessionSummaryDto {
   closedById!: string | null;
 
   @ApiProperty({ type: Number, nullable: true })
-  expectedCashKobo!: number | null;
+  expectedCashMinor!: number | null;
 
   @ApiProperty({ type: Number, nullable: true })
-  countedCashKobo!: number | null;
+  countedCashMinor!: number | null;
 
   /** counted − expected. Negative = short, positive = over. Null while open. */
   @ApiProperty({ type: Number, nullable: true })
-  varianceKobo!: number | null;
+  varianceMinor!: number | null;
 
   varianceFlagged!: boolean;
 
@@ -188,19 +188,19 @@ export class RegisterSessionSummaryDto {
 }
 
 export class SalesByMethodDto {
-  cashKobo!: number;
-  transferKobo!: number;
-  cardKobo!: number;
-  walletKobo!: number;
-  creditKobo!: number;
+  cashMinor!: number;
+  transferMinor!: number;
+  cardMinor!: number;
+  walletMinor!: number;
+  creditMinor!: number;
   /** Still to be collected at the door or at pickup. */
-  payOnDeliveryKobo!: number;
+  payOnDeliveryMinor!: number;
 }
 
 export class SessionSalesSummaryDto {
   /** Completed (not voided) sales in this session. */
   count!: number;
-  totalKobo!: number;
+  totalMinor!: number;
   voidedCount!: number;
   /** Payment mix of completed sales (EOD-01). */
   byMethod!: SalesByMethodDto;
@@ -235,7 +235,7 @@ export class CashMovementDto {
   kind!: ManualCashMovement;
 
   /** Signed: negative for pay-outs. */
-  amountKobo!: number;
+  amountMinor!: number;
   reason!: string;
   createdById!: string;
   createdAt!: Date;

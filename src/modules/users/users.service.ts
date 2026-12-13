@@ -52,8 +52,7 @@ export class UsersService {
     assertCanManage(actor.role, dto.role);
 
     const email = dto.email?.trim().toLowerCase() ?? null;
-    const phone = dto.phone ? normalizePhone(dto.phone) : null;
-    if (dto.password && !email && !phone) {
+    if (dto.password && !email && !dto.phone) {
       throw new BadRequestException('A user with a password needs an email or phone number to sign in with');
     }
 
@@ -65,6 +64,9 @@ export class UsersService {
 
     try {
       const row = await this.tenantDb.transaction(async (trx) => {
+        const { country_code } = await trx.selectFrom('organizations').select('country_code').executeTakeFirstOrThrow();
+        const phone = dto.phone ? normalizePhone(dto.phone, country_code) : null;
+        if (dto.phone && !phone) throw new BadRequestException('That phone number is not valid');
         const created = await trx
           .insertInto('users')
           .values({

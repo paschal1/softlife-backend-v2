@@ -1,10 +1,14 @@
+import { formatAmount as amountIn, formatMoney } from '../../common/money';
+
 /**
  * Receipt rendering: plain text for thermal printers, HTML for screens and WhatsApp links.
- * Pure functions, no I/O.
+ * Pure functions, no I/O. Amounts are minor units of `currency`.
  */
 
 export interface ReceiptData {
   businessName: string;
+  /** ISO 4217, e.g. NGN, GHS, KES. */
+  currency: string;
   branchName: string;
   branchAddress: string | null;
   branchPhone: string | null;
@@ -15,25 +19,16 @@ export interface ReceiptData {
   registerName: string;
   customerName: string | null;
   orderType: string;
-  items: { name: string; quantity: number; unit: string; unitPriceKobo: number; discountKobo: number; lineTotalKobo: number }[];
-  subtotalKobo: number;
-  discountKobo: number;
-  totalKobo: number;
-  payments: { method: string; amountKobo: number; tenderedKobo: number | null; reference: string | null }[];
-  changeKobo: number;
-  creditKobo: number;
-  delivery: { fulfilment: 'delivery' | 'pickup'; address: string | null; date: string; code: string | null; codKobo: number } | null;
+  items: { name: string; quantity: number; unit: string; unitPriceMinor: number; discountMinor: number; lineTotalMinor: number }[];
+  subtotalMinor: number;
+  discountMinor: number;
+  totalMinor: number;
+  payments: { method: string; amountMinor: number; tenderedMinor: number | null; reference: string | null }[];
+  changeMinor: number;
+  creditMinor: number;
+  delivery: { fulfilment: 'delivery' | 'pickup'; address: string | null; date: string; code: string | null; codMinor: number } | null;
   status: 'completed' | 'voided';
   voidReason: string | null;
-}
-
-/** 123456 kobo -> "1,234.56". Deterministic (no locale data needed). */
-export function formatAmount(kobo: number): string {
-  const sign = kobo < 0 ? '-' : '';
-  const abs = Math.abs(kobo);
-  const naira = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const k = (abs % 100).toString().padStart(2, '0');
-  return `${sign}${naira}.${k}`;
 }
 
 const METHOD_LABELS: Record<string, string> = {
@@ -71,9 +66,10 @@ function formatWhen(at: Date, timezone: string): string {
 
 /**
  * Fixed-width text for 58mm (32 columns) or 80mm (48 columns) thermal printers.
- * Uses "NGN" rather than "₦": most cheap Bluetooth printers lack the naira glyph.
+ * Uses the currency code ("NGN") rather than a symbol: cheap Bluetooth printers lack glyphs like ₦ and ₵.
  */
 export function renderText(r: ReceiptData, width: 32 | 48 = 32): string {
+  const formatAmount = (minor: number) => amountIn(minor, r.currency);
   const lines: string[] = [];
   const center = (s: string) => {
     const t = s.slice(0, width);
@@ -100,23 +96,23 @@ export function renderText(r: ReceiptData, width: 32 | 48 = 32): string {
 
   for (const item of r.items) {
     lines.push(...wrap(item.name, width));
-    lines.push(pair(`  ${item.quantity} ${item.unit} x ${formatAmount(item.unitPriceKobo)}`, formatAmount(item.quantity * item.unitPriceKobo)));
-    if (item.discountKobo > 0) lines.push(pair('  Discount', `-${formatAmount(item.discountKobo)}`));
+    lines.push(pair(`  ${item.quantity} ${item.unit} x ${formatAmount(item.unitPriceMinor)}`, formatAmount(item.quantity * item.unitPriceMinor)));
+    if (item.discountMinor > 0) lines.push(pair('  Discount', `-${formatAmount(item.discountMinor)}`));
   }
 
   lines.push(rule);
-  if (r.discountKobo > 0) {
-    lines.push(pair('Subtotal', formatAmount(r.subtotalKobo)));
-    lines.push(pair('Discount', `-${formatAmount(r.discountKobo)}`));
+  if (r.discountMinor > 0) {
+    lines.push(pair('Subtotal', formatAmount(r.subtotalMinor)));
+    lines.push(pair('Discount', `-${formatAmount(r.discountMinor)}`));
   }
-  lines.push(pair('TOTAL (NGN)', formatAmount(r.totalKobo)));
+  lines.push(pair(`TOTAL (${r.currency})`, formatAmount(r.totalMinor)));
   for (const p of r.payments) {
-    lines.push(pair(METHOD_LABELS[p.method] ?? p.method, formatAmount(p.amountKobo)));
-    if (p.tenderedKobo !== null) lines.push(pair('  Tendered', formatAmount(p.tenderedKobo)));
+    lines.push(pair(METHOD_LABELS[p.method] ?? p.method, formatAmount(p.amountMinor)));
+    if (p.tenderedMinor !== null) lines.push(pair('  Tendered', formatAmount(p.tenderedMinor)));
     if (p.reference) lines.push(`  Ref: ${p.reference}`.slice(0, width));
   }
-  if (r.changeKobo > 0) lines.push(pair('Change', formatAmount(r.changeKobo)));
-  if (r.creditKobo > 0) lines.push(pair('Balance owed', formatAmount(r.creditKobo)));
+  if (r.changeMinor > 0) lines.push(pair('Change', formatAmount(r.changeMinor)));
+  if (r.creditMinor > 0) lines.push(pair('Balance owed', formatAmount(r.creditMinor)));
 
   if (r.delivery) {
     const pickup = r.delivery.fulfilment === 'pickup';
@@ -162,19 +158,19 @@ export function escapeHtml(s: string): string {
 /** A self-contained, mobile-friendly receipt page (opens from a WhatsApp link, prints on A4 or 80mm). */
 export function renderHtml(r: ReceiptData): string {
   const e = escapeHtml;
-  const money = (k: number) => `₦${formatAmount(k)}`;
+  const money = (minor: number) => formatMoney(minor, r.currency);
   const itemRows = r.items
     .map(
-      (i) => `<tr><td>${e(i.name)}<div class="sub">${i.quantity} ${e(i.unit)} × ${money(i.unitPriceKobo)}${
-        i.discountKobo > 0 ? ` · discount −${money(i.discountKobo)}` : ''
-      }</div></td><td class="num">${money(i.lineTotalKobo)}</td></tr>`,
+      (i) => `<tr><td>${e(i.name)}<div class="sub">${i.quantity} ${e(i.unit)} × ${money(i.unitPriceMinor)}${
+        i.discountMinor > 0 ? ` · discount −${money(i.discountMinor)}` : ''
+      }</div></td><td class="num">${money(i.lineTotalMinor)}</td></tr>`,
     )
     .join('');
   const paymentRows = r.payments
     .map(
       (p) => `<tr><td>${e(METHOD_LABELS[p.method] ?? p.method)}${p.reference ? `<div class="sub">Ref: ${e(p.reference)}</div>` : ''}${
-        p.tenderedKobo !== null ? `<div class="sub">Tendered ${money(p.tenderedKobo)}</div>` : ''
-      }</td><td class="num">${money(p.amountKobo)}</td></tr>`,
+        p.tenderedMinor !== null ? `<div class="sub">Tendered ${money(p.tenderedMinor)}</div>` : ''
+      }</td><td class="num">${money(p.amountMinor)}</td></tr>`,
     )
     .join('');
 
@@ -210,11 +206,11 @@ export function renderHtml(r: ReceiptData): string {
   <div class="muted">${e(formatWhen(r.occurredAt, r.timezone))} · ${e(r.cashierName)} · ${e(r.registerName)}</div>
   ${r.customerName ? `<div class="muted">Customer: ${e(r.customerName)}</div>` : ''}
   <table style="margin-top:12px">${itemRows}
-    ${r.discountKobo > 0 ? `<tr><td>Subtotal</td><td class="num">${money(r.subtotalKobo)}</td></tr><tr><td>Discount</td><td class="num">−${money(r.discountKobo)}</td></tr>` : ''}
-    <tr class="total"><td>Total</td><td class="num">${money(r.totalKobo)}</td></tr>
+    ${r.discountMinor > 0 ? `<tr><td>Subtotal</td><td class="num">${money(r.subtotalMinor)}</td></tr><tr><td>Discount</td><td class="num">−${money(r.discountMinor)}</td></tr>` : ''}
+    <tr class="total"><td>Total</td><td class="num">${money(r.totalMinor)}</td></tr>
     ${paymentRows}
-    ${r.changeKobo > 0 ? `<tr><td>Change</td><td class="num">${money(r.changeKobo)}</td></tr>` : ''}
-    ${r.creditKobo > 0 ? `<tr><td><b>Balance owed</b></td><td class="num"><b>${money(r.creditKobo)}</b></td></tr>` : ''}
+    ${r.changeMinor > 0 ? `<tr><td>Change</td><td class="num">${money(r.changeMinor)}</td></tr>` : ''}
+    ${r.creditMinor > 0 ? `<tr><td><b>Balance owed</b></td><td class="num"><b>${money(r.creditMinor)}</b></td></tr>` : ''}
   </table>
   ${
     r.delivery

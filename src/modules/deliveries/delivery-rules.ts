@@ -1,3 +1,4 @@
+import { formatMoney } from '../../common/money';
 import type { CollectionMethod, DeliveryStatus, Fulfilment } from '../../database/database.types';
 
 /**
@@ -26,27 +27,29 @@ export function transitionError(action: DeliveryAction, status: DeliveryStatus, 
   return `Cannot ${action} a delivery that is ${status.replace(/_/g, ' ')}`;
 }
 
+const show = (minor: number, currency?: string) => (currency ? formatMoney(minor, currency) : `${minor} (minor units)`);
+
 /** Wrong delivery codes before a manager must confirm instead (stops guessing all 10,000). */
 export const MAX_CODE_ATTEMPTS = 5;
 
 export interface CollectionInput {
   method: CollectionMethod;
-  amountKobo: number;
+  amountMinor: number;
   reference?: string;
 }
 
 /** What's owed at the door must be collected in full to mark the order delivered. */
-export function collectionError(codKobo: number, collections: CollectionInput[]): string | null {
+export function collectionError(codMinor: number, collections: CollectionInput[], currency?: string): string | null {
   for (const c of collections) {
-    if (!Number.isInteger(c.amountKobo) || c.amountKobo <= 0) return 'Each collection must be a whole kobo amount above zero';
+    if (!Number.isInteger(c.amountMinor) || c.amountMinor <= 0) return 'Each collection must be a whole number of minor units above zero';
     if (c.method === 'transfer' && !c.reference?.trim()) return 'A transfer collection needs its reference';
   }
-  const total = collections.reduce((s, c) => s + c.amountKobo, 0);
-  if (total === codKobo) return null;
-  if (codKobo === 0) return 'Nothing is due on this order; remove the collections';
-  return total < codKobo
-    ? `${codKobo - total} kobo still to collect (${codKobo} due). If the customer can't pay, mark the delivery failed instead.`
-    : `Collected ${total - codKobo} kobo more than the ${codKobo} due`;
+  const total = collections.reduce((s, c) => s + c.amountMinor, 0);
+  if (total === codMinor) return null;
+  if (codMinor === 0) return 'Nothing is due on this order; remove the collections';
+  return total < codMinor
+    ? `${show(codMinor - total, currency)} still to collect (${show(codMinor, currency)} due). If the customer can't pay, mark the delivery failed instead.`
+    : `Collected ${show(total - codMinor, currency)} more than the ${show(codMinor, currency)} due`;
 }
 
 /** 4-digit code the customer gives the driver at the door. */

@@ -17,7 +17,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-const MAX_PRICE_KOBO = 100_000_000_000; // ₦1 billion per unit
+const MAX_PRICE_MINOR = 100_000_000_000; // 1 billion major units per unit
 
 export class OpeningStockDto {
   @IsUUID()
@@ -51,17 +51,17 @@ export class CreateProductDto {
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(30)
   unit?: string;
 
-  /** Retail price per unit, in kobo. */
-  @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  sellingPriceKobo!: number;
+  /** Retail price per unit, in minor units. */
+  @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  sellingPriceMinor!: number;
 
-  /** Price for wholesale orders/customers, in kobo. */
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  wholesalePriceKobo?: number;
+  /** Price for wholesale orders/customers, in minor units. */
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  wholesalePriceMinor?: number;
 
-  /** What one unit costs you, in kobo. Hidden from cashiers and drivers. */
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  costPriceKobo?: number;
+  /** What one unit costs you, in minor units. Hidden from cashiers and drivers. */
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  costPriceMinor?: number;
 
   /** False for services or items you don't count (e.g. "Delivery fee"). Cannot be changed later. */
   @IsOptional() @IsBoolean()
@@ -79,7 +79,7 @@ export class CreateProductDto {
 
 /**
  * Send only the fields to change. Fields that may be cleared (sku, barcode, category,
- * wholesalePriceKobo, reorderLevel) accept null to clear them.
+ * wholesalePriceMinor, reorderLevel) accept null to clear them.
  */
 export class UpdateProductDto {
   @ValidateIf((o: UpdateProductDto) => o.name !== undefined)
@@ -102,17 +102,17 @@ export class UpdateProductDto {
   @IsString() @IsNotEmpty() @MaxLength(30)
   unit?: string;
 
-  @ValidateIf((o: UpdateProductDto) => o.sellingPriceKobo !== undefined)
-  @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  sellingPriceKobo?: number;
+  @ValidateIf((o: UpdateProductDto) => o.sellingPriceMinor !== undefined)
+  @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  sellingPriceMinor?: number;
 
   @ApiProperty({ type: Number, nullable: true, required: false })
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  wholesalePriceKobo?: number | null;
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  wholesalePriceMinor?: number | null;
 
-  @ValidateIf((o: UpdateProductDto) => o.costPriceKobo !== undefined)
-  @IsInt() @Min(0) @Max(MAX_PRICE_KOBO)
-  costPriceKobo?: number;
+  @ValidateIf((o: UpdateProductDto) => o.costPriceMinor !== undefined)
+  @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  costPriceMinor?: number;
 
   @ApiProperty({ type: Number, nullable: true, required: false })
   @IsOptional() @IsInt() @Min(0) @Max(1_000_000)
@@ -166,14 +166,14 @@ export class ProductDto {
   category!: string | null;
 
   unit!: string;
-  sellingPriceKobo!: number;
+  sellingPriceMinor!: number;
 
   @ApiProperty({ type: Number, nullable: true })
-  wholesalePriceKobo!: number | null;
+  wholesalePriceMinor!: number | null;
 
   /** Null for cashiers and drivers. */
   @ApiProperty({ type: Number, nullable: true })
-  costPriceKobo!: number | null;
+  costPriceMinor!: number | null;
 
   tracksStock!: boolean;
 

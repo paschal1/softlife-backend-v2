@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Transaction } from 'kysely';
 import { pgErrorCode } from '../../common/db/pg-errors';
+import { formatMoney } from '../../common/money';
 import type { DB, MoneyInMethod, WalletTransactionType } from '../../database/database.types';
 
 const PG_CHECK_VIOLATION = '23514';
@@ -12,7 +13,7 @@ export interface WalletEntry {
   customerId: string;
   type: WalletTransactionType;
   /** Signed: negative for payments. */
-  amountKobo: number;
+  amountMinor: number;
   actorId: string | null;
   method?: MoneyInMethod | null;
   reference?: string | null;
@@ -33,7 +34,7 @@ export class WalletLedger {
     return (await trx.selectFrom('wallet_transactions').select('id').where('id', '=', id).executeTakeFirst()) !== undefined;
   }
 
-  async record(trx: Transaction<DB>, entry: WalletEntry): Promise<{ balanceAfterKobo: number }> {
+  async record(trx: Transaction<DB>, entry: WalletEntry): Promise<{ balanceAfterMinor: number }> {
     const customer = await trx
       .selectFrom('customers')
       .select(['id', 'is_active'])
@@ -42,11 +43,12 @@ export class WalletLedger {
     if (!customer) throw new NotFoundException('Customer not found');
     if (!customer.is_active && entry.type !== 'refund') throw new BadRequestException('This customer has been deactivated');
 
-    if (entry.amountKobo < 0) {
+    if (entry.amountMinor < 0) {
       const available = await this.balance(trx, entry.customerId);
-      if (available + entry.amountKobo < 0) {
+      if (available + entry.amountMinor < 0) {
+        const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
         throw new BadRequestException(
-          `Insufficient wallet balance: ${available} kobo available, ${Math.abs(entry.amountKobo)} kobo requested`,
+          `Insufficient wallet balance: ${formatMoney(available, currency)} available, ${formatMoney(Math.abs(entry.amountMinor), currency)} requested`,
         );
       }
     }
@@ -59,7 +61,7 @@ export class WalletLedger {
           organization_id: entry.organizationId,
           customer_id: entry.customerId,
           type: entry.type,
-          amount_kobo: entry.amountKobo,
+          amount_kobo: entry.amountMinor,
           method: entry.method ?? null,
           reference: entry.reference?.trim() || null,
           reason: entry.reason?.trim() || null,
@@ -78,7 +80,7 @@ export class WalletLedger {
       throw err;
     }
 
-    return { balanceAfterKobo: await this.balance(trx, entry.customerId) };
+    return { balanceAfterMinor: await this.balance(trx, entry.customerId) };
   }
 
   async balance(trx: Transaction<DB>, customerId: string): Promise<number> {

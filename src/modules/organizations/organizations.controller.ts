@@ -35,9 +35,9 @@ export class OrganizationsController {
   @ApiOkResponse({ type: OrganizationDto })
   updateSettings(@Body() dto: UpdateOrganizationSettingsDto): Promise<OrganizationDto> {
     const changes: Updateable<OrganizationsTable> = {};
-    if (dto.eodVarianceAlertKobo !== undefined) changes.eod_variance_alert_kobo = dto.eodVarianceAlertKobo;
+    if (dto.eodVarianceAlertMinor !== undefined) changes.eod_variance_alert_kobo = dto.eodVarianceAlertMinor;
     if (dto.creditLimitMode !== undefined) changes.credit_limit_mode = dto.creditLimitMode;
-    if (dto.defaultCreditLimitKobo !== undefined) changes.default_credit_limit_kobo = dto.defaultCreditLimitKobo;
+    if (dto.defaultCreditLimitMinor !== undefined) changes.default_credit_limit_kobo = dto.defaultCreditLimitMinor;
     if (dto.enabledOrderTypes !== undefined) changes.enabled_order_types = dto.enabledOrderTypes;
     if (dto.dailyDigestHour !== undefined) changes.daily_digest_hour = dto.dailyDigestHour;
     if (Object.keys(changes).length === 0) throw new BadRequestException('No settings to change');
@@ -47,7 +47,7 @@ export class OrganizationsController {
       await trx.updateTable('organizations').set(changes).execute();
       const after = await this.load(trx);
 
-      const keys = ['eodVarianceAlertKobo', 'creditLimitMode', 'defaultCreditLimitKobo', 'enabledOrderTypes', 'dailyDigestHour'] as const;
+      const keys = ['eodVarianceAlertMinor', 'creditLimitMode', 'defaultCreditLimitMinor', 'enabledOrderTypes', 'dailyDigestHour'] as const;
       const changed = keys.filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
       if (changed.length > 0) {
         await this.events.record(trx, {
@@ -75,9 +75,9 @@ export class OrganizationsController {
         'timezone',
         'enabled_modules as enabledModules',
         'status',
-        'eod_variance_alert_kobo as eodVarianceAlertKobo',
+        'eod_variance_alert_kobo as eodVarianceAlertMinor',
         'credit_limit_mode as creditLimitMode',
-        'default_credit_limit_kobo as defaultCreditLimitKobo',
+        'default_credit_limit_kobo as defaultCreditLimitMinor',
         'enabled_order_types as enabledOrderTypes',
         'daily_digest_hour as dailyDigestHour',
         'created_at as createdAt',

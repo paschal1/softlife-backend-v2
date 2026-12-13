@@ -15,6 +15,7 @@ const MAX_TEXT_SEARCH_DAYS = 366;
 export class AuditQueryService {
   async page(trx: Trx, filters: AuditFiltersDto, limit: number, cursor?: string): Promise<{ items: AuditEntryDto[]; nextCursor: string | null }> {
     const after = cursor ? decodeCursor(cursor, 2) : null;
+    const currency = await this.currency(trx);
     const rows = await this.query(trx, filters)
       .$if(after !== null, (qb) => qb.where(sql<boolean>`(a.occurred_at, a.id) < (${new Date(after![0]!)}, ${after![1]!})`))
       .orderBy('a.occurred_at', 'desc')
@@ -24,7 +25,7 @@ export class AuditQueryService {
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
-      items: page.map(toEntry),
+      items: page.map((r) => toEntry(r, currency)),
       nextCursor: rows.length > limit && last ? encodeCursor([last.occurred_at.toISOString(), last.id]) : null,
     };
   }
@@ -32,22 +33,23 @@ export class AuditQueryService {
   async one(trx: Trx, id: string): Promise<AuditEntryDto> {
     const row = await this.query(trx, {}).where('a.id', '=', id).executeTakeFirst();
     if (!row) throw new NotFoundException('Audit entry not found');
-    return toEntry(row);
+    return toEntry(row, await this.currency(trx));
   }
 
   /** Walks every matching entry in pages, oldest first (the natural order for an export). */
-  async *all(trx: Trx, filters: AuditFiltersDto, batchSize = 1000): AsyncGenerator<AuditEntryDto[]> {
+  async *all(trx: Trx, filters: AuditFiltersDto, display: 'symbol' | 'code' = 'symbol', batchSize = 1000): AsyncGenerator<AuditEntryDto[]> {
+    const currency = await this.currency(trx);
     let after: [Date, string] | null = null;
     for (;;) {
       const cursor: [Date, string] | null = after;
-        const rows: Row[] = await this.query(trx, filters)
+      const rows: Row[] = await this.query(trx, filters)
         .$if(cursor !== null, (qb) => qb.where(sql<boolean>`(a.occurred_at, a.id) > (${cursor![0]}, ${cursor![1]})`))
         .orderBy('a.occurred_at')
         .orderBy('a.id')
         .limit(batchSize)
         .execute();
       if (rows.length === 0) return;
-      yield rows.map(toEntry);
+      yield rows.map((r) => toEntry(r, currency, display));
       const last = rows[rows.length - 1]!;
       after = [last.occurred_at, last.id];
       if (rows.length < batchSize) return;
@@ -65,6 +67,10 @@ export class AuditQueryService {
         throw new BadRequestException(`Text search needs a date range of at most ${MAX_TEXT_SEARCH_DAYS} days (set "from")`);
       }
     }
+  }
+
+  private async currency(trx: Trx): Promise<string> {
+    return (await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow()).currency;
   }
 
   private query(trx: Trx, f: AuditFiltersDto) {
@@ -133,7 +139,7 @@ type Row = {
 
 const asObject = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
-function toEntry(r: Row): AuditEntryDto {
+function toEntry(r: Row, currency: string, display: 'symbol' | 'code' = 'symbol'): AuditEntryDto {
   return {
     id: r.id,
     occurredAt: r.occurred_at,
@@ -146,12 +152,11 @@ function toEntry(r: Row): AuditEntryDto {
     actorName: r.actor_name,
     locationId: r.location_id,
     locationName: r.location_name,
-    summary: describeEntry({
-      actionType: r.action_type,
-      entityName: r.entity_name,
-      before: asObject(r.before_state),
-      after: asObject(r.after_state),
-    }),
+    summary: describeEntry(
+      { actionType: r.action_type, entityName: r.entity_name, before: asObject(r.before_state), after: asObject(r.after_state) },
+      currency,
+      display,
+    ),
     before: r.before_state,
     after: r.after_state,
   };

@@ -24,7 +24,8 @@ async function bootstrap(): Promise<void> {
         .setDescription(
           'Business operating system for African SMEs.\n\n' +
             '**Auth:** sign up or log in, then click *Authorize* and paste the `accessToken`.\n\n' +
-            '**Money:** every amount is an integer in **kobo** (₦1 = 100 kobo). ₦5,000 is `500000`.\n\n' +
+            "**Money:** every amount is an integer in **minor units** of the business's currency (`...Minor` fields): " +
+            'kobo for NGN (₦5,000 is `500000`), pesewas for GHS, cents for KES/USD, and whole units for currencies without a minor unit (XOF, UGX).\n\n' +
             '**Retries:** endpoints that accept a client-generated id are safe to retry on a bad connection.',
         )
         .setVersion('0.2.0')

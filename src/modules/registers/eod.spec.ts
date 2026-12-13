@@ -9,20 +9,20 @@ describe('buildCashBreakdown', () => {
       cash_sale: 2_300_000,
       cash_refund: -50_000,
     });
-    expect(b.expectedCashKobo).toBe(500_000 + 200_000 - 150_000 + 2_300_000 - 50_000);
-    expect(b.payOutsKobo).toBe(150_000);
-    expect(b.cashRefundsKobo).toBe(50_000);
-    expect(b.walletTopUpsKobo).toBe(0);
+    expect(b.expectedCashMinor).toBe(500_000 + 200_000 - 150_000 + 2_300_000 - 50_000);
+    expect(b.payOutsMinor).toBe(150_000);
+    expect(b.cashRefundsMinor).toBe(50_000);
+    expect(b.walletTopUpsMinor).toBe(0);
   });
 
   it('handles a session with only an opening float', () => {
-    expect(buildCashBreakdown({ opening_float: 0 }).expectedCashKobo).toBe(0);
+    expect(buildCashBreakdown({ opening_float: 0 }).expectedCashMinor).toBe(0);
   });
 });
 
 describe('evaluateVariance', () => {
   it('reports a shortage as negative', () => {
-    expect(evaluateVariance(1_000_000, 950_000, 100_000)).toEqual({ varianceKobo: -50_000, flagged: false });
+    expect(evaluateVariance(1_000_000, 950_000, 100_000)).toEqual({ varianceMinor: -50_000, flagged: false });
   });
 
   it('flags a shortage above the threshold', () => {

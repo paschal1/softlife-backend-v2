@@ -25,8 +25,11 @@ Try it:
 
 ```bash
 curl -X POST localhost:3000/api/v1/auth/signup -H 'content-type: application/json' \
-  -d '{"businessName":"Aqua Pure Water","fullName":"Ada Obi","phone":"08031234567","password":"a-strong-password"}'
+  -d '{"businessName":"Aqua Pure Water","fullName":"Ada Obi","phone":"08031234567","password":"a-strong-password","countryCode":"NG"}'
 ```
+
+`countryCode` sets the business's currency, timezone and phone format (defaults: `DEFAULT_COUNTRY`).
+For countries with several timezones, also send `currency` and `timezone`.
 
 Within a second of signing up, the worker writes three rows to `audit_log`
 (organization.created, location.created, user.created).
@@ -68,7 +71,12 @@ green, and extend it whenever a new tenant table is added.
    `(organization_id, created_at)` index, and RLS policies (see `tenantRls()` in `0001`).
 7. **IDs are UUIDv7, generated in the app** (`uuidv7()`), so the offline POS can create
    records before it can reach the server.
-8. **Money is `bigint` kobo, and the API speaks kobo** (`...Kobo` fields, integers). Never floats.
+8. **Money is integer minor units of the business's currency** (`...Minor` fields in the API): kobo
+   for NGN, pesewas for GHS, cents for KES/USD, whole units for XOF/UGX. Never floats. Format it with
+   `formatMoney(minor, currency)` from `common/money.ts`, never with a hard-coded symbol. (Database
+   columns are named `*_kobo` for historical reasons; they hold minor units like everything else.)
+9. **Nothing assumes Nigeria.** Currency, timezone and phone format come from the organization
+   (`currency`, `timezone`, `country_code`). Phone numbers go through `normalizePhone(input, country)`.
    Sum with `sum(x)::bigint` so results come back as numbers.
 
 ## Database roles

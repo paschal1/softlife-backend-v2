@@ -3,6 +3,8 @@ import { z } from 'zod';
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+  /** Country assumed for local-format phone numbers at signup/login when the app doesn't say (ISO code). */
+  DEFAULT_COUNTRY: z.string().regex(/^[A-Z]{2}$/).default('NG'),
   /** Public base URL of this API, used to build shareable receipt links. */
   PUBLIC_API_URL: z.string().url().default('http://localhost:3000'),
   SWAGGER_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),

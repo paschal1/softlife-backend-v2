@@ -59,12 +59,12 @@ export class SyncOperationDto {
 
   /**
    * The same body the matching online endpoint takes, plus the ids listed per type:
-   * register.clock_in {registerId, sessionId, openingFloatKobo} ·
-   * register.cash_movement {sessionId, id, kind, amountKobo, reason} ·
-   * register.close {sessionId, countedCashKobo, note?} ·
+   * register.clock_in {registerId, sessionId, openingFloatMinor} ·
+   * register.cash_movement {sessionId, id, kind, amountMinor, reason} ·
+   * register.close {sessionId, countedCashMinor, note?} ·
    * customer.create {id, ...} · wallet.top_up {customerId, id, ...} ·
    * debt.repayment {customerId, id, ...} · delivery.confirm {deliveryId, code, ...} ·
-   * sale.create {id, registerSessionId, approvedById?, items[{productId, quantity, unitPriceKobo, discountKobo?}], payments, ...}
+   * sale.create {id, registerSessionId, approvedById?, items[{productId, quantity, unitPriceMinor, discountMinor?}], payments, ...}
    */
   @IsObject()
   payload!: Record<string, unknown>;
@@ -86,7 +86,7 @@ export class SyncPushDto {
 export class SyncClockInPayload {
   @IsUUID() registerId!: string;
   @IsUUID() sessionId!: string;
-  @IsInt() @Min(0) @Max(1_000_000_000_000) openingFloatKobo!: number;
+  @IsInt() @Min(0) @Max(1_000_000_000_000) openingFloatMinor!: number;
 }
 
 export class SyncCashMovementPayload extends CreateCashMovementDto {
@@ -102,7 +102,7 @@ export class SyncCustomerPayload extends CreateCustomerDto {}
 export class SyncSaleItemDto extends SaleItemInputDto {
   /** What the till actually charged per unit, from its cached catalogue. */
   @IsInt() @Min(0) @Max(100_000_000_000)
-  unitPriceKobo!: number;
+  unitPriceMinor!: number;
 }
 
 export class SyncSalePayload extends CreateSaleDto {
@@ -194,7 +194,7 @@ export class SyncCustomerDto {
   address!: string | null;
 
   @ApiProperty({ type: Number, nullable: true })
-  creditLimitKobo!: number | null;
+  creditLimitMinor!: number | null;
 
   isActive!: boolean;
   updatedAt!: Date;
@@ -202,12 +202,12 @@ export class SyncCustomerDto {
 
 export class SyncWalletDto {
   customerId!: string;
-  balanceKobo!: number;
+  balanceMinor!: number;
 }
 
 export class SyncDebtDto {
   customerId!: string;
-  outstandingKobo!: number;
+  outstandingMinor!: number;
 }
 
 export class SyncStockLevelDto {
@@ -245,7 +245,7 @@ export class SyncSettingsDto {
   creditLimitMode!: string;
 
   @ApiProperty({ type: Number, nullable: true })
-  defaultCreditLimitKobo!: number | null;
+  defaultCreditLimitMinor!: number | null;
 }
 
 export class SyncPullDto {

@@ -13,7 +13,7 @@ export class DailySummaryQueryDto {
 
 class SalesSummaryDto {
   count!: number;
-  totalKobo!: number;
+  totalMinor!: number;
   voidedCount!: number;
   /** e.g. { cash: 1000000, transfer: 845000 } */
   @ApiProperty({ type: Object })
@@ -24,7 +24,7 @@ class TopProductDto {
   productId!: string;
   name!: string;
   quantity!: number;
-  revenueKobo!: number;
+  revenueMinor!: number;
 }
 
 class OpenRegisterDto {
@@ -35,16 +35,16 @@ class OpenRegisterDto {
 
 class RegistersSummaryDto {
   flaggedClosings!: number;
-  netVarianceKobo!: number;
+  netVarianceMinor!: number;
   @ApiProperty({ type: [OpenRegisterDto] })
   stillOpen!: OpenRegisterDto[];
 }
 
 class DebtSummaryDto {
-  newCreditKobo!: number;
-  repaidKobo!: number;
-  outstandingKobo!: number;
-  over90DaysKobo!: number;
+  newCreditMinor!: number;
+  repaidMinor!: number;
+  outstandingMinor!: number;
+  over90DaysMinor!: number;
 }
 
 class LowItemDto {
@@ -62,11 +62,11 @@ class DeliveriesSummaryDto {
   delivered!: number;
   pending!: number;
   failed!: number;
-  cashWithDriversKobo!: number;
+  cashWithDriversMinor!: number;
 }
 
 class WalletsSummaryDto {
-  toppedUpKobo!: number;
+  toppedUpMinor!: number;
 }
 
 export class DailySummaryDto {

@@ -27,7 +27,7 @@ describe('delivery state machine', () => {
 
 describe('collectionError', () => {
   it('accepts exact collection across methods', () => {
-    expect(collectionError(500_000, [{ method: 'cash', amountKobo: 300_000 }, { method: 'transfer', amountKobo: 200_000, reference: 'T1' }])).toBeNull();
+    expect(collectionError(500_000, [{ method: 'cash', amountMinor: 300_000 }, { method: 'transfer', amountMinor: 200_000, reference: 'T1' }])).toBeNull();
   });
 
   it('accepts nothing when nothing is due', () => {
@@ -35,9 +35,9 @@ describe('collectionError', () => {
   });
 
   it('refuses short, over, or unreferenced collections', () => {
-    expect(collectionError(500_000, [{ method: 'cash', amountKobo: 400_000 }])).toMatch(/still to collect/);
-    expect(collectionError(500_000, [{ method: 'cash', amountKobo: 600_000 }])).toMatch(/more than/);
-    expect(collectionError(100, [{ method: 'transfer', amountKobo: 100 }])).toMatch(/reference/);
+    expect(collectionError(500_000, [{ method: 'cash', amountMinor: 400_000 }])).toMatch(/still to collect/);
+    expect(collectionError(500_000, [{ method: 'cash', amountMinor: 600_000 }])).toMatch(/more than/);
+    expect(collectionError(100, [{ method: 'transfer', amountMinor: 100 }])).toMatch(/reference/);
   });
 });
 

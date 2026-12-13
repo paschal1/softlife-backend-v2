@@ -9,7 +9,7 @@ import { TenantDatabase } from '../database/tenant-database.service';
 import { DailySummaryService } from '../modules/insights/daily-summary.service';
 import { formatDigest } from '../modules/insights/digest-format';
 import { ageInDays, bucketFor } from '../modules/debts/aging';
-import { formatAmount } from '../modules/receipts/receipt-format';
+import { formatMoney } from '../common/money';
 import { NotificationService } from '../modules/notifications/notification.service';
 import { localParts } from './local-time';
 
@@ -22,6 +22,7 @@ interface Org {
   id: string;
   name: string;
   timezone: string;
+  currency: string;
   daily_digest_hour: number;
 }
 
@@ -71,7 +72,7 @@ export class Scheduler implements OnApplicationBootstrap, OnApplicationShutdown 
   async tick(now: Date): Promise<void> {
     const orgs = await this.systemDb
       .selectFrom('organizations')
-      .select(['id', 'name', 'timezone', 'daily_digest_hour'])
+      .select(['id', 'name', 'timezone', 'currency', 'daily_digest_hour'])
       .where('status', '=', 'active')
       .execute();
 
@@ -135,7 +136,7 @@ export class Scheduler implements OnApplicationBootstrap, OnApplicationShutdown 
   private async dailyDigest(org: Org, date: string): Promise<void> {
     await this.tenantDb.forOrganization(org.id, async (trx) => {
       const summary = await this.summaries.build(trx, date, org.timezone);
-      const message = formatDigest(summary, org.name);
+      const message = formatDigest(summary, org.name, org.currency);
       await this.notifications.create(trx, {
         organizationId: org.id,
         userIds: await this.notifications.supervisors(trx),
@@ -157,7 +158,7 @@ export class Scheduler implements OnApplicationBootstrap, OnApplicationShutdown 
         .execute();
       if (debts.length === 0) return;
 
-      const crossed = new Map<string, { name: string; totalKobo: number; worst: string; count: number }>();
+      const crossed = new Map<string, { name: string; totalMinor: number; worst: string; count: number }>();
       for (const d of debts) {
         const bucket = bucketFor(ageInDays(d.created_at, now));
         if (bucket === 'days0to30') continue;
@@ -169,8 +170,8 @@ export class Scheduler implements OnApplicationBootstrap, OnApplicationShutdown 
           .executeTakeFirst();
         if (!inserted) continue; // already alerted for this bucket
 
-        const entry = crossed.get(d.customer_id) ?? { name: d.name, totalKobo: 0, worst: bucket, count: 0 };
-        entry.totalKobo += d.amount_kobo - d.paid_kobo;
+        const entry = crossed.get(d.customer_id) ?? { name: d.name, totalMinor: 0, worst: bucket, count: 0 };
+        entry.totalMinor += d.amount_kobo - d.paid_kobo;
         entry.count += 1;
         if (bucket > entry.worst) entry.worst = bucket;
         crossed.set(d.customer_id, entry);
@@ -185,7 +186,7 @@ export class Scheduler implements OnApplicationBootstrap, OnApplicationShutdown 
           draft: {
             kind: 'debt_overdue',
             severity: c.worst === 'days90plus' ? 'critical' : 'warning',
-            title: `${c.name}: ₦${formatAmount(c.totalKobo)} now over ${label[c.worst]} days`,
+            title: `${c.name}: ${formatMoney(c.totalMinor, org.currency)} now over ${label[c.worst]} days`,
             body: `${c.count} debt${c.count === 1 ? '' : 's'} passed ${label[c.worst]} days unpaid. See the aging report to follow up.`,
             data: { customerId },
           },

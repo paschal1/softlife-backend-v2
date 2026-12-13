@@ -13,16 +13,16 @@ export class OrganizationDto {
   timezone!: string;
   enabledModules!: string[];
   status!: string;
-  /** EOD variances above this, over or short, raise an alert. In kobo. */
-  eodVarianceAlertKobo!: number;
+  /** EOD variances above this, over or short, raise an alert. In minor units. */
+  eodVarianceAlertMinor!: number;
 
   /** soft: warn and require a manager PIN to exceed a credit limit. hard: block the sale. */
   @ApiProperty({ enum: CREDIT_LIMIT_MODES })
   creditLimitMode!: CreditLimitMode;
 
-  /** Applies to customers without their own limit. Null = unlimited. In kobo. */
+  /** Applies to customers without their own limit. Null = unlimited. In minor units. */
   @ApiProperty({ type: Number, nullable: true })
-  defaultCreditLimitKobo!: number | null;
+  defaultCreditLimitMinor!: number | null;
 
   /** Order types this business's tills offer (POS-02). */
   @ApiProperty({ enum: ORDER_TYPES, isArray: true })
@@ -36,10 +36,10 @@ export class OrganizationDto {
 
 /** Send only the settings to change. */
 export class UpdateOrganizationSettingsDto {
-  /** EOD variance alert threshold in kobo (₦1,000 = 100000). 0 flags any variance. */
-  @ValidateIf((o: UpdateOrganizationSettingsDto) => o.eodVarianceAlertKobo !== undefined)
+  /** EOD variance alert threshold in minor units (e.g. ₦1,000 = 100000). 0 flags any variance. */
+  @ValidateIf((o: UpdateOrganizationSettingsDto) => o.eodVarianceAlertMinor !== undefined)
   @IsInt() @Min(0) @Max(100_000_000_000)
-  eodVarianceAlertKobo?: number;
+  eodVarianceAlertMinor?: number;
 
   @ApiProperty({ enum: CREDIT_LIMIT_MODES, required: false })
   @ValidateIf((o: UpdateOrganizationSettingsDto) => o.creditLimitMode !== undefined)
@@ -49,7 +49,7 @@ export class UpdateOrganizationSettingsDto {
   /** Null to remove the default (unlimited). */
   @ApiProperty({ type: Number, nullable: true, required: false })
   @IsOptional() @IsInt() @Min(0) @Max(100_000_000_000)
-  defaultCreditLimitKobo?: number | null;
+  defaultCreditLimitMinor?: number | null;
 
   /** Which order types tills offer. At least one. */
   @ApiProperty({ enum: ORDER_TYPES, isArray: true, required: false })

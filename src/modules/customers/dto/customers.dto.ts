@@ -18,7 +18,7 @@ import {
 import { PHONE_PATTERN } from '../../../auth/dto/auth.dto';
 import { CUSTOMER_TYPES, type CustomerType } from '../../../database/database.types';
 
-const MAX_KOBO = 100_000_000_000;
+const MAX_MINOR = 100_000_000_000;
 
 export class CreateCustomerDto {
   /** Optional client-generated UUIDv7: resubmitting returns the existing customer. */
@@ -43,9 +43,9 @@ export class CreateCustomerDto {
   @IsOptional() @IsString() @MaxLength(500)
   address?: string;
 
-  /** Owner only. Kobo. Omit to use the business default. */
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_KOBO)
-  creditLimitKobo?: number;
+  /** Owner only. Minor units. Omit to use the business default. */
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_MINOR)
+  creditLimitMinor?: number;
 
   @IsOptional() @IsString() @MaxLength(1000)
   notes?: string;
@@ -76,8 +76,8 @@ export class UpdateCustomerDto {
 
   /** Owner only. Null to fall back to the business default. */
   @ApiProperty({ type: Number, nullable: true, required: false })
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_KOBO)
-  creditLimitKobo?: number | null;
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_MINOR)
+  creditLimitMinor?: number | null;
 
   @ApiProperty({ type: String, nullable: true, required: false })
   @IsOptional() @IsString() @MaxLength(1000)
@@ -126,17 +126,17 @@ export class CustomerDto {
 
   /** This customer's own limit, if set. */
   @ApiProperty({ type: Number, nullable: true })
-  creditLimitKobo!: number | null;
+  creditLimitMinor!: number | null;
 
   /** The limit that actually applies: own limit, else the business default. Null = unlimited. */
   @ApiProperty({ type: Number, nullable: true })
-  effectiveCreditLimitKobo!: number | null;
+  effectiveCreditLimitMinor!: number | null;
 
   /** Shown at checkout (WAL-02). */
-  walletBalanceKobo!: number;
+  walletBalanceMinor!: number;
 
   /** Total unpaid credit (DEBT-01). */
-  outstandingDebtKobo!: number;
+  outstandingDebtMinor!: number;
 
   @ApiProperty({ type: String, nullable: true })
   notes!: string | null;

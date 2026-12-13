@@ -13,7 +13,7 @@ export interface LedgerEntry {
   type: StockMovementType;
   /** Signed. */
   quantityDelta: number;
-  unitCostKobo?: number | null;
+  unitCostMinor?: number | null;
   reason?: string | null;
   referenceType?: string | null;
   referenceId?: string | null;
@@ -85,7 +85,7 @@ export class StockLedger {
             location_id: e.locationId,
             type: e.type,
             quantity_delta: e.quantityDelta,
-            unit_cost_kobo: e.unitCostKobo ?? null,
+            unit_cost_kobo: e.unitCostMinor ?? null,
             reason: e.reason?.trim() || null,
             reference_type: e.referenceType ?? null,
             reference_id: e.referenceId ?? null,

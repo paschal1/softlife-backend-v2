@@ -9,9 +9,9 @@ export class RecordRepaymentDto {
   @IsOptional() @IsUUID()
   id?: string;
 
-  /** Amount paid, in kobo. Cannot exceed what the customer owes. */
+  /** Amount paid, in minor units. Cannot exceed what the customer owes. */
   @IsInt() @Min(1) @Max(100_000_000_000)
-  amountKobo!: number;
+  amountMinor!: number;
 
   @ApiProperty({
     enum: REPAYMENT_METHODS,
@@ -65,16 +65,16 @@ export class AgingTotalsDto {
   days31to60!: number;
   days61to90!: number;
   days90plus!: number;
-  totalKobo!: number;
+  totalMinor!: number;
 }
 
 export class DebtDto {
   id!: string;
   saleId!: string;
   saleNumber!: number;
-  amountKobo!: number;
-  paidKobo!: number;
-  outstandingKobo!: number;
+  amountMinor!: number;
+  paidMinor!: number;
+  outstandingMinor!: number;
 
   @ApiProperty({ enum: ['open', 'settled', 'voided'] })
   status!: 'open' | 'settled' | 'voided';
@@ -89,7 +89,7 @@ export class DebtDto {
 export class CustomerDebtsDto {
   customerId!: string;
   customerName!: string;
-  outstandingKobo!: number;
+  outstandingMinor!: number;
   aging!: AgingTotalsDto;
 
   @ApiProperty({ type: [DebtDto] })
@@ -100,13 +100,13 @@ export class RepaymentAllocationDto {
   debtRecordId!: string;
   saleId!: string;
   saleNumber!: number;
-  amountKobo!: number;
+  amountMinor!: number;
 }
 
 export class RepaymentDto {
   id!: string;
   customerId!: string;
-  amountKobo!: number;
+  amountMinor!: number;
 
   @ApiProperty({ enum: REPAYMENT_METHODS })
   method!: RepaymentMethod;
@@ -132,7 +132,7 @@ export class RepaymentDto {
 export class RepaymentResultDto {
   repayment!: RepaymentDto;
   /** What the customer still owes after this payment. */
-  outstandingAfterKobo!: number;
+  outstandingAfterMinor!: number;
   replayed!: boolean;
 }
 

@@ -19,11 +19,12 @@ export class AlertsSubscriber {
   @OnEvent('**', { suppressErrors: false })
   async handle(event: DomainEvent): Promise<void> {
     // Cheap pre-check with no database access: most events are not alerts.
-    if (draftForEvent(event, () => '') === null) return;
+    if (draftForEvent(event, () => '', 'XXX') === null) return;
 
     await this.tenantDb.forOrganization(event.organizationId, async (trx) => {
       const name = await this.notifications.names(trx, idsToName(event));
-      const draft = draftForEvent(event, name)!;
+      const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
+      const draft = draftForEvent(event, name, currency)!;
       // Whoever did it already knows; tell the other supervisors.
       const recipients = (await this.notifications.supervisors(trx)).filter((id) => id !== event.actorId);
       await this.notifications.create(trx, { organizationId: event.organizationId, userIds: recipients, draft, sourceKey: `event:${event.id}` });

@@ -9,6 +9,7 @@ import { sql, Transaction } from 'kysely';
 import type { AuthContext } from '../../auth/auth.types';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { isUuid, uuidv7 } from '../../common/ids/uuidv7';
+import { formatMoney } from '../../common/money';
 import type { CashMovementKind, DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
@@ -105,12 +106,12 @@ export class RegisterSessionsService {
             register_id: registerId,
             location_id: register.location_id,
             user_id: auth.userId,
-            opening_float_kobo: dto.openingFloatKobo,
+            opening_float_kobo: dto.openingFloatMinor,
             ...(options.occurredAt ? { opened_at: options.occurredAt } : {}),
           })
           .execute();
 
-        await this.insertMovement(trx, auth, sessionId, 'opening_float', dto.openingFloatKobo, null);
+        await this.insertMovement(trx, auth, sessionId, 'opening_float', dto.openingFloatMinor, null);
 
         await this.events.record(trx, {
           occurredAt: options.occurredAt,
@@ -123,7 +124,7 @@ export class RegisterSessionsService {
               registerId,
               registerName: register.name,
               staffId: auth.userId,
-              openingFloatKobo: dto.openingFloatKobo,
+              openingFloatMinor: dto.openingFloatMinor,
             },
           },
         });
@@ -176,10 +177,10 @@ export class RegisterSessionsService {
   async recordCashInOpenSession(
     trx: Trx,
     auth: AuthContext,
-    input: { kind: Exclude<CashMovementKind, 'opening_float' | 'pay_in' | 'pay_out'>; amountKobo: number; referenceType: string; referenceId: string; action: string },
+    input: { kind: Exclude<CashMovementKind, 'opening_float' | 'pay_in' | 'pay_out'>; amountMinor: number; referenceType: string; referenceId: string; action: string },
   ): Promise<{ sessionId: string; registerId: string }> {
     const session = await this.requireOpenSession(trx, auth.userId, input.action);
-    await this.insertMovement(trx, auth, session.id, input.kind, input.amountKobo, null, uuidv7(), {
+    await this.insertMovement(trx, auth, session.id, input.kind, input.amountMinor, null, uuidv7(), {
       type: input.referenceType,
       id: input.referenceId,
     });
@@ -206,12 +207,13 @@ export class RegisterSessionsService {
       assertCanOperate(auth, session.user_id);
       if (session.status !== 'open') throw new ConflictException('This register session is already closed');
 
-      const signed = dto.kind === 'pay_out' ? -dto.amountKobo : dto.amountKobo;
+      const signed = dto.kind === 'pay_out' ? -dto.amountMinor : dto.amountMinor;
       if (dto.kind === 'pay_out') {
-        const { expectedCashKobo } = await this.cashBreakdown(trx, sessionId);
-        if (expectedCashKobo + signed < 0) {
+        const { expectedCashMinor } = await this.cashBreakdown(trx, sessionId);
+        if (expectedCashMinor + signed < 0) {
+          const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
           throw new BadRequestException(
-            `Pay-out of ${dto.amountKobo} kobo is more than the ${expectedCashKobo} kobo expected in the till`,
+            `Pay-out of ${formatMoney(dto.amountMinor, currency)} is more than the ${formatMoney(expectedCashMinor, currency)} expected in the till`,
           );
         }
       }
@@ -223,7 +225,7 @@ export class RegisterSessionsService {
         aggregateType: 'register_session',
         aggregateId: sessionId,
         locationId: session.location_id,
-        payload: { kind: dto.kind, amountKobo: signed, reason: dto.reason.trim(), movementId: movement.id },
+        payload: { kind: dto.kind, amountMinor: signed, reason: dto.reason.trim(), movementId: movement.id },
       });
 
       return toCashMovementDto(movement);
@@ -249,7 +251,7 @@ export class RegisterSessionsService {
 
       if (session.status === 'closed') {
         // A retried request after a dropped connection: return the result rather than an error.
-        if (session.counted_cash_kobo === dto.countedCashKobo) return this.requireReport(trx, sessionId);
+        if (session.counted_cash_kobo === dto.countedCashMinor) return this.requireReport(trx, sessionId);
         throw new ConflictException('This register session is already closed');
       }
 
@@ -258,9 +260,9 @@ export class RegisterSessionsService {
         .selectFrom('organizations')
         .select('eod_variance_alert_kobo')
         .executeTakeFirstOrThrow();
-      const { varianceKobo, flagged } = evaluateVariance(
-        cash.expectedCashKobo,
-        dto.countedCashKobo,
+      const { varianceMinor, flagged } = evaluateVariance(
+        cash.expectedCashMinor,
+        dto.countedCashMinor,
         org.eod_variance_alert_kobo,
       );
       const note = dto.note?.trim() || null;
@@ -271,9 +273,9 @@ export class RegisterSessionsService {
           status: 'closed',
           closed_at: options.occurredAt ?? sql`now()`,
           closed_by: auth.userId,
-          expected_cash_kobo: cash.expectedCashKobo,
-          counted_cash_kobo: dto.countedCashKobo,
-          variance_kobo: varianceKobo,
+          expected_cash_kobo: cash.expectedCashMinor,
+          counted_cash_kobo: dto.countedCashMinor,
+          variance_kobo: varianceMinor,
           variance_flagged: flagged,
           closing_note: note,
         })
@@ -293,9 +295,9 @@ export class RegisterSessionsService {
             registerId: session.register_id,
             staffId: session.user_id,
             closedBy: auth.userId,
-            expectedCashKobo: cash.expectedCashKobo,
-            countedCashKobo: dto.countedCashKobo,
-            varianceKobo,
+            expectedCashMinor: cash.expectedCashMinor,
+            countedCashMinor: dto.countedCashMinor,
+            varianceMinor,
             varianceFlagged: flagged,
             note,
           },
@@ -312,8 +314,8 @@ export class RegisterSessionsService {
             rule: 'register_variance',
             staffId: session.user_id,
             registerId: session.register_id,
-            varianceKobo,
-            thresholdKobo: org.eod_variance_alert_kobo,
+            varianceMinor,
+            thresholdMinor: org.eod_variance_alert_kobo,
           },
         });
       }
@@ -407,15 +409,15 @@ export class RegisterSessionsService {
     const by = Object.fromEntries(methods.map((m) => [m.method, Number(m.total)]));
     return {
       count: Number(totals.count),
-      totalKobo: Number(totals.total),
+      totalMinor: Number(totals.total),
       voidedCount: Number(totals.voided),
       byMethod: {
-        cashKobo: by.cash ?? 0,
-        transferKobo: by.transfer ?? 0,
-        cardKobo: by.card ?? 0,
-        walletKobo: by.wallet ?? 0,
-        creditKobo: by.credit ?? 0,
-        payOnDeliveryKobo: by.pay_on_delivery ?? 0,
+        cashMinor: by.cash ?? 0,
+        transferMinor: by.transfer ?? 0,
+        cardMinor: by.card ?? 0,
+        walletMinor: by.wallet ?? 0,
+        creditMinor: by.credit ?? 0,
+        payOnDeliveryMinor: by.pay_on_delivery ?? 0,
       },
     };
   }
@@ -446,7 +448,7 @@ export class RegisterSessionsService {
     auth: AuthContext,
     sessionId: string,
     kind: CashMovementKind,
-    signedAmountKobo: number,
+    signedAmountMinor: number,
     reason: string | null,
     id: string = uuidv7(),
     reference?: { type: string; id: string },
@@ -458,7 +460,7 @@ export class RegisterSessionsService {
         organization_id: auth.organizationId,
         register_session_id: sessionId,
         kind,
-        amount_kobo: signedAmountKobo,
+        amount_kobo: signedAmountMinor,
         reason,
         reference_type: reference?.type ?? null,
         reference_id: reference?.id ?? null,
@@ -504,13 +506,13 @@ function toSummary(row: SessionRow): RegisterSessionSummaryDto {
     staffId: row.user_id,
     staffName: row.staff_name,
     status: row.status,
-    openingFloatKobo: row.opening_float_kobo,
+    openingFloatMinor: row.opening_float_kobo,
     openedAt: row.opened_at,
     closedAt: row.closed_at,
     closedById: row.closed_by,
-    expectedCashKobo: row.expected_cash_kobo,
-    countedCashKobo: row.counted_cash_kobo,
-    varianceKobo: row.variance_kobo,
+    expectedCashMinor: row.expected_cash_kobo,
+    countedCashMinor: row.counted_cash_kobo,
+    varianceMinor: row.variance_kobo,
     varianceFlagged: row.variance_flagged,
     closingNote: row.closing_note,
   };
@@ -529,7 +531,7 @@ function toCashMovementDto(row: {
     id: row.id,
     registerSessionId: row.register_session_id,
     kind: row.kind as CashMovementDto['kind'],
-    amountKobo: row.amount_kobo,
+    amountMinor: row.amount_kobo,
     reason: row.reason ?? '',
     createdById: row.created_by,
     createdAt: row.created_at,

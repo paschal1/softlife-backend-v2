@@ -151,7 +151,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnApplicationShutdo
       }
 
       const entries: AuditEntryDto[] = [];
-      for await (const batch of this.audit.all(trx, filters)) {
+      for await (const batch of this.audit.all(trx, filters, 'code')) {
         entries.push(...batch);
         if (entries.length > limit) {
           throw new ExportTooLarge(`PDF exports are limited to ${limit.toLocaleString('en-NG')} entries. Use CSV, or narrow the dates or filters.`);

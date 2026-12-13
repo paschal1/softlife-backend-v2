@@ -1,10 +1,10 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Selectable, type Transaction, type Updateable } from 'kysely';
 import type { AuthContext } from '../../auth/auth.types';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { decodeCursor, encodeCursor, likeEscape } from '../../common/pagination';
-import { normalizePhone } from '../../common/phone';
+import { callingCode, normalizePhone } from '../../common/phone';
 import { isSupervisor } from '../../common/roles';
 import type { CustomersTable, DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
@@ -27,7 +27,7 @@ export class CustomersService {
     if (dto.type && dto.type !== 'retail' && !isSupervisor(auth.role)) {
       throw new ForbiddenException('Only owners and managers can tag customers as wholesale, VIP or staff');
     }
-    if (dto.creditLimitKobo !== undefined && auth.role !== 'owner') {
+    if (dto.creditLimitMinor !== undefined && auth.role !== 'owner') {
       throw new ForbiddenException('Only the owner can set credit limits');
     }
 
@@ -38,6 +38,9 @@ export class CustomersService {
           if (existing) return this.load(trx, existing.id);
         }
         const id = dto.id ?? uuidv7();
+        const country = await this.country(trx);
+        const phone = dto.phone ? normalizePhone(dto.phone, country) : null;
+        if (dto.phone && !phone) throw new BadRequestException('That phone number is not valid');
 
         await trx
           .insertInto('customers')
@@ -45,11 +48,11 @@ export class CustomersService {
             id,
             organization_id: auth.organizationId,
             name: dto.name.trim(),
-            phone: dto.phone ? normalizePhone(dto.phone) : null,
+            phone,
             email: dto.email?.trim().toLowerCase() || null,
             type: dto.type ?? 'retail',
             address: dto.address?.trim() || null,
-            credit_limit_kobo: dto.creditLimitKobo ?? null,
+            credit_limit_kobo: dto.creditLimitMinor ?? null,
             notes: dto.notes?.trim() || null,
             created_by: auth.userId,
           })
@@ -65,7 +68,7 @@ export class CustomersService {
               name: customer.name,
               phone: customer.phone,
               type: customer.type,
-              creditLimitKobo: customer.creditLimitKobo,
+              creditLimitMinor: customer.creditLimitMinor,
             },
           },
         });
@@ -78,7 +81,7 @@ export class CustomersService {
     if ((dto.type !== undefined || dto.isActive !== undefined) && !isSupervisor(auth.role)) {
       throw new ForbiddenException('Only owners and managers can change a customer type or status');
     }
-    if (dto.creditLimitKobo !== undefined && auth.role !== 'owner') {
+    if (dto.creditLimitMinor !== undefined && auth.role !== 'owner') {
       throw new ForbiddenException('Only the owner can set credit limits');
     }
 
@@ -89,11 +92,14 @@ export class CustomersService {
 
         const next: Updateable<CustomersTable> = {};
         if (dto.name !== undefined) next.name = dto.name.trim();
-        if (dto.phone !== undefined) next.phone = dto.phone === null ? null : normalizePhone(dto.phone);
+        if (dto.phone !== undefined) {
+          next.phone = dto.phone === null ? null : normalizePhone(dto.phone, await this.country(trx));
+          if (dto.phone !== null && !next.phone) throw new BadRequestException('That phone number is not valid');
+        }
         if (dto.email !== undefined) next.email = dto.email?.trim().toLowerCase() || null;
         if (dto.type !== undefined) next.type = dto.type;
         if (dto.address !== undefined) next.address = dto.address?.trim() || null;
-        if (dto.creditLimitKobo !== undefined) next.credit_limit_kobo = dto.creditLimitKobo;
+        if (dto.creditLimitMinor !== undefined) next.credit_limit_kobo = dto.creditLimitMinor;
         if (dto.notes !== undefined) next.notes = dto.notes?.trim() || null;
         if (dto.isActive !== undefined) next.is_active = dto.isActive;
 
@@ -129,9 +135,8 @@ export class CustomersService {
     const cursor = query.cursor ? decodeCursor(query.cursor, 2) : null;
     const search = query.search?.trim();
     const namePattern = search ? `%${likeEscape(search)}%` : null;
-    const phoneDigits = search ? phoneNeedle(search) : null;
-
     return this.tenantDb.transaction(async (trx) => {
+      const phoneDigits = search ? phoneNeedle(search, callingCode(await this.country(trx)) ?? '') : null;
       const defaultLimit = await this.defaultCreditLimit(trx);
       const rows = await this.baseQuery(trx)
         .$if(query.includeInactive !== 'true', (qb) => qb.where('c.is_active', '=', true))
@@ -188,6 +193,10 @@ export class CustomersService {
       .select(['w.balance_kobo', 'd.outstanding_debt']);
   }
 
+  private async country(trx: Trx): Promise<string> {
+    return (await trx.selectFrom('organizations').select('country_code').executeTakeFirstOrThrow()).country_code;
+  }
+
   private async defaultCreditLimit(trx: Trx): Promise<number | null> {
     const org = await trx.selectFrom('organizations').select('default_credit_limit_kobo').executeTakeFirstOrThrow();
     return org.default_credit_limit_kobo;
@@ -205,11 +214,14 @@ export class CustomersService {
   }
 }
 
-/** "0803 123", "+234803123" and "803123" should all find +2348031234567. */
-function phoneNeedle(search: string): string | null {
+/**
+ * Partial phone search in any country: in NG, "0803 123", "+234803123" and "803123" all find
+ * +2348031234567 (drop the country's calling code or the local leading zero).
+ */
+function phoneNeedle(search: string, countryCallingCode: string): string | null {
   let digits = search.replace(/\D/g, '');
   if (digits.length < 4) return null;
-  if (digits.startsWith('234')) digits = digits.slice(3);
+  if (countryCallingCode && digits.startsWith(countryCallingCode)) digits = digits.slice(countryCallingCode.length);
   else if (digits.startsWith('0')) digits = digits.slice(1);
   return digits.length > 0 ? digits : null;
 }
@@ -222,10 +234,10 @@ function toDto(r: CustomerRow, defaultLimit: number | null): CustomerDto {
     email: r.email,
     type: r.type,
     address: r.address,
-    creditLimitKobo: r.credit_limit_kobo,
-    effectiveCreditLimitKobo: r.credit_limit_kobo ?? defaultLimit,
-    walletBalanceKobo: r.balance_kobo ?? 0,
-    outstandingDebtKobo: Number(r.outstanding_debt ?? 0),
+    creditLimitMinor: r.credit_limit_kobo,
+    effectiveCreditLimitMinor: r.credit_limit_kobo ?? defaultLimit,
+    walletBalanceMinor: r.balance_kobo ?? 0,
+    outstandingDebtMinor: Number(r.outstanding_debt ?? 0),
     notes: r.notes,
     isActive: r.is_active,
     createdAt: r.created_at,

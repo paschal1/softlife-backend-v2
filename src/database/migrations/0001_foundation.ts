@@ -10,7 +10,7 @@ import { APP_ROLE, SYSTEM_ROLE } from '../roles';
  *     so a row can never point at another organization's data, even through an app bug.
  *  3. Every tenant table gets tenantRls() in the same migration that creates it.
  *  4. Index (organization_id, created_at) on anything that will be listed by date.
- *  5. Money columns (from the Sales migration onward) are bigint in kobo, never floats.
+ *  5. Money columns are bigint minor units of the org's currency (named *_kobo historically), never floats.
  */
 
 const TENANT_TABLES = ['locations', 'users', 'auth_sessions', 'audit_log'] as const;

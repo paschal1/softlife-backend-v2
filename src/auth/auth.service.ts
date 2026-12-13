@@ -11,6 +11,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../common/db/pg-errors';
 import { isUuid, uuidv7 } from '../common/ids/uuidv7';
 import { normalizePhone } from '../common/phone';
+import { resolveRegion } from '../common/regions';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../config/env';
 import { SYSTEM_DB } from '../database/database.tokens';
 import type { DB } from '../database/database.types';
 import { TenantDatabase } from '../database/tenant-database.service';
@@ -32,6 +35,7 @@ export class AuthService {
     private readonly sessions: SessionService,
     private readonly events: EventPublisher,
     private readonly pins: PinVerifier,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   /** Creates the organization, its first branch and the owner account in one transaction. */
@@ -44,7 +48,9 @@ export class AuthService {
     const locationId = uuidv7();
     const userId = uuidv7();
     const email = dto.email?.trim().toLowerCase() ?? null;
-    const phone = dto.phone ? normalizePhone(dto.phone) : null;
+    const region = resolveRegion(dto.countryCode ?? this.config.get('DEFAULT_COUNTRY', { infer: true }), dto.currency, dto.timezone);
+    const phone = dto.phone ? normalizePhone(dto.phone, region.countryCode) : null;
+    if (dto.phone && !phone) throw new BadRequestException('That phone number is not valid');
     const passwordHash = await this.passwords.hash(dto.password);
     const businessName = dto.businessName.trim();
     const locationName = dto.locationName?.trim() || 'Main Branch';
@@ -52,7 +58,10 @@ export class AuthService {
 
     try {
       const tokens = await this.tenantDb.forOrganization(organizationId, async (trx) => {
-        await trx.insertInto('organizations').values({ id: organizationId, name: businessName }).execute();
+        await trx
+          .insertInto('organizations')
+          .values({ id: organizationId, name: businessName, country_code: region.countryCode, currency: region.currency, timezone: region.timezone })
+          .execute();
         await trx
           .insertInto('locations')
           .values({ id: locationId, organization_id: organizationId, name: locationName, address: null, phone: null })
@@ -78,7 +87,7 @@ export class AuthService {
           type: EventTypes.OrganizationCreated,
           aggregateType: 'organization',
           aggregateId: organizationId,
-          payload: { after: { name: businessName } },
+          payload: { after: { name: businessName, countryCode: region.countryCode, currency: region.currency, timezone: region.timezone } },
         });
         await this.events.record(trx, {
           ...meta,
@@ -114,6 +123,8 @@ export class AuthService {
   async login(dto: LoginDto): Promise<AuthTokens> {
     const identifier = dto.identifier.trim();
     const byEmail = identifier.includes('@');
+    // A number that can't be parsed simply won't match anyone (no hint about which part was wrong).
+    const phone = byEmail ? null : (normalizePhone(identifier, dto.countryCode ?? this.config.get('DEFAULT_COUNTRY', { infer: true })) ?? '');
 
     // Pre-tenant lookup: the one legitimate use of the system connection in request handling.
     const user = await this.systemDb
@@ -133,7 +144,7 @@ export class AuthService {
       .where((eb) =>
         byEmail
           ? eb(eb.fn<string>('lower', [eb.ref('users.email')]), '=', identifier.toLowerCase())
-          : eb('users.phone', '=', normalizePhone(identifier)),
+          : eb('users.phone', '=', phone!),
       )
       .executeTakeFirst();
 

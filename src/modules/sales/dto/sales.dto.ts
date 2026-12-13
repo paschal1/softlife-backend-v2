@@ -21,7 +21,7 @@ import {
 import { PIN_PATTERN } from '../../../auth/dto/auth.dto';
 import { ORDER_TYPES, SALE_PAYMENT_METHODS, type OrderType, type SalePaymentMethod } from '../../../database/database.types';
 
-const MAX_KOBO = 100_000_000_000;
+const MAX_MINOR = 100_000_000_000;
 
 // ─── Requests ───────────────────────────────────────────────────────────────────
 
@@ -32,9 +32,9 @@ export class SaleItemInputDto {
   @IsInt() @Min(1) @Max(1_000_000)
   quantity!: number;
 
-  /** Discount on this whole line, in kobo. Cashiers need a manager's approval to discount. */
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_KOBO)
-  discountKobo?: number;
+  /** Discount on this whole line, in minor units. Cashiers need a manager's approval to discount. */
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_MINOR)
+  discountMinor?: number;
 }
 
 export class SalePaymentInputDto {
@@ -47,13 +47,13 @@ export class SalePaymentInputDto {
   @IsIn(SALE_PAYMENT_METHODS)
   method!: SalePaymentMethod;
 
-  /** Amount applied to the sale, in kobo. */
-  @IsInt() @Min(1) @Max(MAX_KOBO)
-  amountKobo!: number;
+  /** Amount applied to the sale, in minor units. */
+  @IsInt() @Min(1) @Max(MAX_MINOR)
+  amountMinor!: number;
 
   /** Cash only: what the customer handed over. Change is calculated from it. */
-  @IsOptional() @IsInt() @Min(1) @Max(MAX_KOBO)
-  tenderedKobo?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(MAX_MINOR)
+  tenderedMinor?: number;
 
   /** Transfer reference (required for transfers) or POS terminal slip number (optional). */
   @ValidateIf((o: SalePaymentInputDto) => o.method === 'transfer' || o.reference !== undefined)
@@ -186,19 +186,19 @@ export class SaleItemDto {
   productName!: string;
   unit!: string;
   quantity!: number;
-  unitPriceKobo!: number;
-  discountKobo!: number;
-  lineTotalKobo!: number;
+  unitPriceMinor!: number;
+  discountMinor!: number;
+  lineTotalMinor!: number;
 }
 
 export class SalePaymentDto {
   @ApiProperty({ enum: SALE_PAYMENT_METHODS })
   method!: SalePaymentMethod;
 
-  amountKobo!: number;
+  amountMinor!: number;
 
   @ApiProperty({ type: Number, nullable: true })
-  tenderedKobo!: number | null;
+  tenderedMinor!: number | null;
 
   @ApiProperty({ type: String, nullable: true })
   reference!: string | null;
@@ -234,7 +234,7 @@ export class SaleDeliveryDto {
   driverName!: string | null;
 
   /** Amount to collect on delivery or pickup. */
-  codKobo!: number;
+  codMinor!: number;
 
   /**
    * Give this to the customer (it prints on the receipt). They tell it to the driver at the door,
@@ -255,8 +255,8 @@ export class SaleSummaryDto {
   @ApiProperty({ enum: ORDER_TYPES })
   orderType!: OrderType;
 
-  totalKobo!: number;
-  creditKobo!: number;
+  totalMinor!: number;
+  creditMinor!: number;
   cashierId!: string;
   cashierName!: string;
 
@@ -277,11 +277,11 @@ export class SaleDto extends SaleSummaryDto {
   @ApiProperty({ type: SaleCustomerDto, nullable: true })
   customer!: SaleCustomerDto | null;
 
-  subtotalKobo!: number;
-  discountKobo!: number;
+  subtotalMinor!: number;
+  discountMinor!: number;
   /** Everything except credit. */
-  paidKobo!: number;
-  changeKobo!: number;
+  paidMinor!: number;
+  changeMinor!: number;
 
   @ApiProperty({ type: [SaleItemDto] })
   items!: SaleItemDto[];
@@ -326,7 +326,7 @@ export class ManualRefundDto {
   @ApiProperty({ enum: ['transfer', 'card'] })
   method!: 'transfer' | 'card';
 
-  amountKobo!: number;
+  amountMinor!: number;
 
   @ApiProperty({ type: String, nullable: true })
   reference!: string | null;
@@ -334,11 +334,11 @@ export class ManualRefundDto {
 
 export class VoidReversalDto {
   /** Cash taken out of the voider's till (appears in its EOD). */
-  cashRefundKobo!: number;
+  cashRefundMinor!: number;
   /** Credited back to the customer's wallet. */
-  walletRefundKobo!: number;
+  walletRefundMinor!: number;
   /** Debt cancelled. */
-  debtVoidedKobo!: number;
+  debtVoidedMinor!: number;
   /** Product lines returned to stock. */
   stockLinesRestored!: number;
 }

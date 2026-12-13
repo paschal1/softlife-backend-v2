@@ -98,7 +98,7 @@ export class RegistersService {
                 staffId: r.staff_id,
                 staffName: r.staff_name ?? '',
                 openedAt: r.opened_at,
-                openingFloatKobo: r.opening_float_kobo,
+                openingFloatMinor: r.opening_float_kobo,
               }
             : null,
         lastClosedAt: lastClosedById.get(r.id) ?? null,

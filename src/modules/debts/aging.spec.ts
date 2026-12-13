@@ -27,26 +27,26 @@ describe('aging buckets (DEBT-03)', () => {
     addToTotals(t, 10_000, daysAgo(5), asOf);
     addToTotals(t, 20_000, daysAgo(45), asOf);
     addToTotals(t, 30_000, daysAgo(120), asOf);
-    expect(t).toEqual({ days0to30: 10_000, days31to60: 20_000, days61to90: 0, days90plus: 30_000, totalKobo: 60_000 });
+    expect(t).toEqual({ days0to30: 10_000, days31to60: 20_000, days61to90: 0, days90plus: 30_000, totalMinor: 60_000 });
   });
 });
 
 describe('allocateRepayment (DEBT-04)', () => {
   const debts = [
-    { id: 'oldest', outstandingKobo: 50_000 },
-    { id: 'middle', outstandingKobo: 30_000 },
-    { id: 'newest', outstandingKobo: 20_000 },
+    { id: 'oldest', outstandingMinor: 50_000 },
+    { id: 'middle', outstandingMinor: 30_000 },
+    { id: 'newest', outstandingMinor: 20_000 },
   ];
 
   it('clears the oldest debt first', () => {
     expect(allocateRepayment(60_000, debts)).toEqual([
-      { debtRecordId: 'oldest', amountKobo: 50_000 },
-      { debtRecordId: 'middle', amountKobo: 10_000 },
+      { debtRecordId: 'oldest', amountMinor: 50_000 },
+      { debtRecordId: 'middle', amountMinor: 10_000 },
     ]);
   });
 
   it('handles a partial payment on one debt', () => {
-    expect(allocateRepayment(1_000, debts)).toEqual([{ debtRecordId: 'oldest', amountKobo: 1_000 }]);
+    expect(allocateRepayment(1_000, debts)).toEqual([{ debtRecordId: 'oldest', amountMinor: 1_000 }]);
   });
 
   it('pays everything off exactly', () => {

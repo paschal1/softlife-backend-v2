@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { normalizePhone } from '../../common/phone';
@@ -34,14 +34,12 @@ export class LocationsService {
   async create(dto: CreateLocationDto): Promise<LocationDto> {
     const { organizationId } = RequestContext.require();
     const id = uuidv7();
-    const values = {
-      name: dto.name.trim(),
-      address: dto.address?.trim() || null,
-      phone: dto.phone ? normalizePhone(dto.phone) : null,
-    };
-
     try {
       return await this.tenantDb.transaction(async (trx) => {
+        const { country_code } = await trx.selectFrom('organizations').select('country_code').executeTakeFirstOrThrow();
+        const phone = dto.phone ? normalizePhone(dto.phone, country_code) : null;
+        if (dto.phone && !phone) throw new BadRequestException('That phone number is not valid');
+        const values = { name: dto.name.trim(), address: dto.address?.trim() || null, phone };
         const location = await trx
           .insertInto('locations')
           .values({ id, organization_id: organizationId, ...values })

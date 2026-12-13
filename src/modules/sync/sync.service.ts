@@ -117,7 +117,7 @@ export class SyncService {
     switch (op.type) {
       case 'register.clock_in': {
         const p = await parse(SyncClockInPayload, op.payload);
-        await this.registers.clockIn(auth, p.registerId, { openingFloatKobo: p.openingFloatKobo, sessionId: p.sessionId }, { occurredAt });
+        await this.registers.clockIn(auth, p.registerId, { openingFloatMinor: p.openingFloatMinor, sessionId: p.sessionId }, { occurredAt });
         return p.sessionId;
       }
       case 'register.cash_movement': {
@@ -127,7 +127,7 @@ export class SyncService {
       }
       case 'register.close': {
         const p = await parse(SyncClosePayload, op.payload);
-        await this.registers.close(auth, p.sessionId, { countedCashKobo: p.countedCashKobo, note: p.note }, { occurredAt });
+        await this.registers.close(auth, p.sessionId, { countedCashMinor: p.countedCashMinor, note: p.note }, { occurredAt });
         return p.sessionId;
       }
       case 'customer.create': {
@@ -256,7 +256,7 @@ export class SyncService {
           timezone: org.timezone,
           enabledOrderTypes: org.enabled_order_types,
           creditLimitMode: org.credit_limit_mode,
-          defaultCreditLimitKobo: org.default_credit_limit_kobo,
+          defaultCreditLimitMinor: org.default_credit_limit_kobo,
         },
         products: products.map((p) => ({
           id: p.id,
@@ -265,9 +265,9 @@ export class SyncService {
           barcode: p.barcode,
           category: p.category,
           unit: p.unit,
-          sellingPriceKobo: p.selling_price_kobo,
-          wholesalePriceKobo: p.wholesale_price_kobo,
-          costPriceKobo: showCost ? p.cost_price_kobo : null,
+          sellingPriceMinor: p.selling_price_kobo,
+          wholesalePriceMinor: p.wholesale_price_kobo,
+          costPriceMinor: showCost ? p.cost_price_kobo : null,
           tracksStock: p.tracks_stock,
           reorderLevel: p.reorder_level,
           isActive: p.is_active,
@@ -281,12 +281,12 @@ export class SyncService {
           phone: c.phone,
           type: c.type,
           address: c.address,
-          creditLimitKobo: c.credit_limit_kobo,
+          creditLimitMinor: c.credit_limit_kobo,
           isActive: c.is_active,
           updatedAt: c.updated_at,
         })),
-        walletBalances: wallets.map((w) => ({ customerId: w.customer_id, balanceKobo: w.balance_kobo })),
-        outstandingDebts: debts.map((d) => ({ customerId: d.customer_id, outstandingKobo: Number(d.outstanding) })),
+        walletBalances: wallets.map((w) => ({ customerId: w.customer_id, balanceMinor: w.balance_kobo })),
+        outstandingDebts: debts.map((d) => ({ customerId: d.customer_id, outstandingMinor: Number(d.outstanding) })),
         stockLevels: stock.map((l) => ({ productId: l.product_id, locationId: l.location_id, quantity: l.quantity })),
         users: users.map((u) => ({
           id: u.id,

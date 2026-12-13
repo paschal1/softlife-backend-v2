@@ -32,9 +32,9 @@ export class ReceiveItemDto {
   @IsInt() @Min(1) @Max(MAX_QTY)
   quantity!: number;
 
-  /** What each unit cost, in kobo. Recorded on the movement for margin reporting. */
+  /** What each unit cost, in minor units. Recorded on the movement for margin reporting. */
   @IsOptional() @IsInt() @Min(0) @Max(100_000_000_000)
-  unitCostKobo?: number;
+  unitCostMinor?: number;
 }
 
 export class ReceiveStockDto {
@@ -229,7 +229,7 @@ export class StockMovementDto {
   quantityDelta!: number;
 
   @ApiProperty({ type: Number, nullable: true })
-  unitCostKobo!: number | null;
+  unitCostMinor!: number | null;
 
   @ApiProperty({ type: String, nullable: true })
   reason!: string | null;

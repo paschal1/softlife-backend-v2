@@ -156,15 +156,16 @@ export class DeliveriesService {
       }
 
       const collections = dto.collections ?? [];
-      const problem = collectionError(d.cod_kobo, collections);
+      const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
+      const problem = collectionError(d.cod_kobo, collections, currency);
       if (problem) throw new BadRequestException(problem);
 
       // Pickup balances are paid at the shop counter, so cash goes straight into the till.
-      const tillCash = d.fulfilment === 'pickup' ? collections.filter((c) => c.method === 'cash').reduce((s, c) => s + c.amountKobo, 0) : 0;
+      const tillCash = d.fulfilment === 'pickup' ? collections.filter((c) => c.method === 'cash').reduce((s, c) => s + c.amountMinor, 0) : 0;
       if (tillCash > 0) {
         await this.registers.recordCashInOpenSession(trx, auth, {
           kind: 'cash_sale',
-          amountKobo: tillCash,
+          amountMinor: tillCash,
           referenceType: 'delivery',
           referenceId: id,
           action: 'taking cash',
@@ -180,7 +181,7 @@ export class DeliveriesService {
               organization_id: auth.organizationId,
               delivery_id: id,
               method: c.method,
-              amount_kobo: c.amountKobo,
+              amount_kobo: c.amountMinor,
               reference: c.reference?.trim() || null,
               collected_by: auth.userId,
             })),
@@ -222,7 +223,7 @@ export class DeliveriesService {
         ? (await this.storage.put(StorageService.keyFor(auth.organizationId, 'signatures', `${id}.png`), decodeSignature(dto.signaturePngBase64), 'image/png')).key
         : null;
 
-      const collected = collections.reduce((s, c) => s + c.amountKobo, 0);
+      const collected = collections.reduce((s, c) => s + c.amountMinor, 0);
       await trx
         .updateTable('deliveries')
         .set({
@@ -248,8 +249,8 @@ export class DeliveriesService {
           proof,
           signatureCaptured: signatureKey !== null,
           receivedByName: dto.receivedByName?.trim() || null,
-          collectedKobo: collected,
-          collections: collections.map((c) => ({ method: c.method, amountKobo: c.amountKobo })),
+          collectedMinor: collected,
+          collections: collections.map((c) => ({ method: c.method, amountMinor: c.amountMinor })),
           returns: returns.map((r) => ({ productId: r.productId, quantity: r.quantity })),
           before: { status: d.status },
           after: { status: 'delivered' },
@@ -320,7 +321,7 @@ export class DeliveriesService {
       return rows.map((r) => ({
         userId: r.collected_by,
         name: r.full_name,
-        unremittedKobo: Number(r.total),
+        unremittedMinor: Number(r.total),
         collections: Number(r.count),
         oldestCollectedAt: r.oldest,
       }));
@@ -353,10 +354,10 @@ export class DeliveriesService {
       if (expected === 0) throw new BadRequestException('This person has no delivery cash waiting to be handed in');
 
       const session =
-        dto.countedKobo > 0
+        dto.countedMinor > 0
           ? await this.registers.recordCashInOpenSession(trx, auth, {
               kind: 'delivery_cash',
-              amountKobo: dto.countedKobo,
+              amountMinor: dto.countedMinor,
               referenceType: 'delivery_remittance',
               referenceId: id,
               action: 'receiving driver cash',
@@ -364,7 +365,7 @@ export class DeliveriesService {
           : { sessionId: (await this.registers.requireOpenSession(trx, auth.userId, 'receiving driver cash')).id };
 
       const org = await trx.selectFrom('organizations').select('eod_variance_alert_kobo').executeTakeFirstOrThrow();
-      const { varianceKobo, flagged } = evaluateVariance(expected, dto.countedKobo, org.eod_variance_alert_kobo);
+      const { varianceMinor, flagged } = evaluateVariance(expected, dto.countedMinor, org.eod_variance_alert_kobo);
 
       await trx
         .insertInto('delivery_remittances')
@@ -373,8 +374,8 @@ export class DeliveriesService {
           organization_id: auth.organizationId,
           driver_id: dto.driverId,
           expected_kobo: expected,
-          counted_kobo: dto.countedKobo,
-          variance_kobo: varianceKobo,
+          counted_kobo: dto.countedMinor,
+          variance_kobo: varianceMinor,
           register_session_id: session.sessionId,
           received_by: auth.userId,
           note: dto.note?.trim() || null,
@@ -390,14 +391,14 @@ export class DeliveriesService {
         type: EventTypes.DriverCashRemitted,
         aggregateType: 'user',
         aggregateId: dto.driverId,
-        payload: { remittanceId: id, expectedKobo: expected, countedKobo: dto.countedKobo, varianceKobo, collections: pending.length },
+        payload: { remittanceId: id, expectedMinor: expected, countedMinor: dto.countedMinor, varianceMinor, collections: pending.length },
       });
       if (flagged) {
         await this.events.record(trx, {
           type: EventTypes.ThresholdCrossed,
           aggregateType: 'user',
           aggregateId: dto.driverId,
-          payload: { rule: 'driver_cash_variance', remittanceId: id, varianceKobo, thresholdKobo: org.eod_variance_alert_kobo },
+          payload: { rule: 'driver_cash_variance', remittanceId: id, varianceMinor, thresholdMinor: org.eod_variance_alert_kobo },
         });
       }
       return this.loadRemittance(trx, id);
@@ -486,8 +487,8 @@ export class DeliveriesService {
       driverId: d.driver_id,
       driverName: d.driver_name,
       expectedAt: d.expected_at,
-      codKobo: d.cod_kobo,
-      collectedKobo: d.collected_kobo,
+      codMinor: d.cod_kobo,
+      collectedMinor: d.collected_kobo,
       confirmationCode: hideCode ? null : d.confirmation_code,
       attempts: d.attempts,
       failureReason: d.failure_reason,
@@ -501,7 +502,7 @@ export class DeliveriesService {
         .filter((c) => c.delivery_id === d.id)
         .map((c) => ({
           method: c.method,
-          amountKobo: c.amount_kobo,
+          amountMinor: c.amount_kobo,
           reference: c.reference,
           collectedByName: c.full_name,
           collectedAt: c.collected_at,
@@ -535,9 +536,9 @@ export class DeliveriesService {
       id: r.id,
       driverId: r.driver_id,
       driverName: r.driver_name,
-      expectedKobo: r.expected_kobo,
-      countedKobo: r.counted_kobo,
-      varianceKobo: r.variance_kobo,
+      expectedMinor: r.expected_kobo,
+      countedMinor: r.counted_kobo,
+      varianceMinor: r.variance_kobo,
       varianceFlagged: Math.abs(r.variance_kobo) > org.eod_variance_alert_kobo,
       registerSessionId: r.register_session_id,
       receivedById: r.received_by,

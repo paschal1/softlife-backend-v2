@@ -40,19 +40,19 @@ export class WalletService {
         dto.method === 'cash'
           ? await this.registers.recordCashInOpenSession(trx, auth, {
               kind: 'wallet_top_up',
-              amountKobo: dto.amountKobo,
+              amountMinor: dto.amountMinor,
               referenceType: 'wallet_transaction',
               referenceId: id,
               action: 'taking cash',
             })
           : null;
 
-      const { balanceAfterKobo } = await this.ledger.record(trx, {
+      const { balanceAfterMinor } = await this.ledger.record(trx, {
         id,
         organizationId: auth.organizationId,
         customerId,
         type: 'top_up',
-        amountKobo: dto.amountKobo,
+        amountMinor: dto.amountMinor,
         actorId: auth.userId,
         method: dto.method,
         reference: dto.reference ?? null,
@@ -65,11 +65,11 @@ export class WalletService {
         aggregateId: customerId,
         payload: {
           transactionId: id,
-          amountKobo: dto.amountKobo,
+          amountMinor: dto.amountMinor,
           method: dto.method,
           reference: dto.reference?.trim() || null,
           registerSessionId: till?.sessionId ?? null,
-          after: { balanceKobo: balanceAfterKobo },
+          after: { balanceMinor: balanceAfterMinor },
         },
       });
 
@@ -84,12 +84,12 @@ export class WalletService {
       const id = dto.id ?? uuidv7();
       const before = await this.ledger.balance(trx, customerId);
 
-      const { balanceAfterKobo } = await this.ledger.record(trx, {
+      const { balanceAfterMinor } = await this.ledger.record(trx, {
         id,
         organizationId: auth.organizationId,
         customerId,
         type: 'adjustment',
-        amountKobo: dto.amountKobo,
+        amountMinor: dto.amountMinor,
         actorId: auth.userId,
         reason: dto.reason,
       });
@@ -100,10 +100,10 @@ export class WalletService {
         aggregateId: customerId,
         payload: {
           transactionId: id,
-          amountKobo: dto.amountKobo,
+          amountMinor: dto.amountMinor,
           reason: dto.reason.trim(),
-          before: { balanceKobo: before },
-          after: { balanceKobo: balanceAfterKobo },
+          before: { balanceMinor: before },
+          after: { balanceMinor: balanceAfterMinor },
         },
       });
 
@@ -133,7 +133,7 @@ export class WalletService {
       const page = rows.slice(0, limit);
       const last = page[page.length - 1];
       return {
-        balanceKobo: await this.ledger.balance(trx, customerId),
+        balanceMinor: await this.ledger.balance(trx, customerId),
         items: page.map(toDto),
         nextCursor: rows.length > limit && last ? encodeCursor([last.created_at.toISOString(), last.id]) : null,
       };
@@ -159,7 +159,7 @@ export class WalletService {
       .where('t.id', '=', transactionId)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('Wallet transaction not found for this customer');
-    return { transaction: toDto(row), balanceKobo: await this.ledger.balance(trx, customerId), replayed };
+    return { transaction: toDto(row), balanceMinor: await this.ledger.balance(trx, customerId), replayed };
   }
 }
 
@@ -183,8 +183,8 @@ function toDto(r: {
     id: r.id,
     customerId: r.customer_id,
     type: r.type,
-    amountKobo: r.amount_kobo,
-    balanceAfterKobo: Number(r.balance_after),
+    amountMinor: r.amount_kobo,
+    balanceAfterMinor: Number(r.balance_after),
     method: r.method,
     reference: r.reference,
     reason: r.reason,

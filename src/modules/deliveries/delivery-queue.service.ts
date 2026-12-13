@@ -17,7 +17,7 @@ export interface EnqueueInput {
   address: string | null;
   scheduledDate: string;
   driverId: string | null;
-  codKobo: number;
+  codMinor: number;
 }
 
 /**
@@ -51,7 +51,7 @@ export class DeliveryQueue {
         driver_id: input.driverId,
         status: input.driverId ? 'assigned' : 'queued',
         confirmation_code: confirmationCode,
-        cod_kobo: input.codKobo,
+        cod_kobo: input.codMinor,
       })
       .execute();
 
@@ -67,7 +67,7 @@ export class DeliveryQueue {
         fulfilment: input.fulfilment,
         scheduledDate: input.scheduledDate,
         driverId: input.driverId,
-        codKobo: input.codKobo,
+        codMinor: input.codMinor,
       },
     });
     return { deliveryId, confirmationCode };

@@ -1,9 +1,9 @@
 import { types } from 'pg';
 
 /**
- * Money is stored as bigint kobo. node-postgres returns bigint (int8) as a string by
+ * Money is stored as bigint minor units (see common/money.ts). node-postgres returns bigint (int8) as a string by
  * default; convert it to a JS number, refusing anything outside the safe-integer range
- * (±9 quadrillion kobo ≈ ₦90 trillion, far beyond any single SME value).
+ * (±9 quadrillion minor units, far beyond any single SME value).
  *
  * Note: SUM(bigint) returns numeric, not bigint. Cast sums back: `sum(x)::bigint`.
  */

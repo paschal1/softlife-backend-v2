@@ -1,6 +1,6 @@
 import type { NotificationSeverity } from '../../database/database.types';
 import type { DomainEvent } from '../../events/domain-event';
-import { formatAmount } from '../receipts/receipt-format';
+import { formatMoney, withMinorKeys } from '../../common/money';
 
 export const NOTIFICATION_KINDS = [
   'low_stock',
@@ -28,7 +28,6 @@ export interface NotificationDraft {
 /** Human names for ids mentioned in an event (staff, tills, customers, branches). */
 export type NameLookup = (id: unknown) => string;
 
-const naira = (kobo: unknown) => `₦${formatAmount(Math.abs(Number(kobo ?? 0)))}`;
 
 const FLAG_TEXT: Record<string, string> = {
   price_differs_from_catalogue: 'sold at an old price',
@@ -42,8 +41,9 @@ const FLAG_TEXT: Record<string, string> = {
  * INS-02: which events become alerts for owners and managers, and how they read.
  * Returns null for events nobody needs to be told about.
  */
-export function draftForEvent(event: DomainEvent, name: NameLookup): NotificationDraft | null {
-  const p = event.payload as Record<string, unknown>;
+export function draftForEvent(event: DomainEvent, name: NameLookup, currency: string): NotificationDraft | null {
+  const p = withMinorKeys(event.payload as Record<string, unknown>)!;
+  const money = (minor: unknown) => formatMoney(Math.abs(Number(minor ?? 0)), currency);
 
   switch (event.type) {
     case 'threshold.crossed': {
@@ -57,22 +57,22 @@ export function draftForEvent(event: DomainEvent, name: NameLookup): Notificatio
         };
       }
       if (p.rule === 'register_variance') {
-        const short = Number(p.varianceKobo) < 0;
+        const short = Number(p.varianceMinor) < 0;
         return {
           kind: 'register_variance',
           severity: short ? 'critical' : 'warning',
-          title: `Till ${short ? 'short' : 'over'} by ${naira(p.varianceKobo)}`,
-          body: `${name(p.staffId)} closed ${name(p.registerId)} ${naira(p.varianceKobo)} ${short ? 'short' : 'over'}. You're alerted above ${naira(p.thresholdKobo)}.`,
+          title: `Till ${short ? 'short' : 'over'} by ${money(p.varianceMinor)}`,
+          body: `${name(p.staffId)} closed ${name(p.registerId)} ${money(p.varianceMinor)} ${short ? 'short' : 'over'}. You're alerted above ${money(p.thresholdMinor)}.`,
           data: { registerSessionId: event.aggregateId },
         };
       }
       if (p.rule === 'driver_cash_variance') {
-        const short = Number(p.varianceKobo) < 0;
+        const short = Number(p.varianceMinor) < 0;
         return {
           kind: 'driver_cash_variance',
           severity: short ? 'critical' : 'warning',
-          title: `Driver cash ${short ? 'short' : 'over'} by ${naira(p.varianceKobo)}`,
-          body: `${name(event.aggregateId)} handed in ${naira(p.varianceKobo)} ${short ? 'less' : 'more'} than they collected on deliveries.`,
+          title: `Driver cash ${short ? 'short' : 'over'} by ${money(p.varianceMinor)}`,
+          body: `${name(event.aggregateId)} handed in ${money(p.varianceMinor)} ${short ? 'less' : 'more'} than they collected on deliveries.`,
           data: { remittanceId: p.remittanceId, driverId: event.aggregateId },
         };
       }
@@ -84,7 +84,7 @@ export function draftForEvent(event: DomainEvent, name: NameLookup): Notificatio
         kind: 'credit_override',
         severity: 'warning',
         title: `Credit limit exceeded: ${name(event.aggregateId)}`,
-        body: `Now owes ${naira(p.projectedKobo)} against a ${naira(p.limitKobo)} limit. Approved by ${name(p.approvedBy)}.`,
+        body: `Now owes ${money(p.projectedMinor)} against a ${money(p.limitMinor)} limit. Approved by ${name(p.approvedBy)}.`,
         data: { customerId: event.aggregateId, saleId: p.saleId },
       };
 

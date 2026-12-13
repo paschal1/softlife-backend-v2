@@ -127,29 +127,29 @@ export class DailySummaryService {
       date,
       sales: {
         count: Number(sales.count),
-        totalKobo: Number(sales.total),
+        totalMinor: Number(sales.total),
         voidedCount: Number(sales.voided),
         byMethod: Object.fromEntries(methods.map((m) => [m.method, Number(m.total)])),
       },
-      topProducts: top.map((t) => ({ productId: t.product_id, name: t.name, quantity: Number(t.quantity), revenueKobo: Number(t.revenue) })),
+      topProducts: top.map((t) => ({ productId: t.product_id, name: t.name, quantity: Number(t.quantity), revenueMinor: Number(t.revenue) })),
       registers: {
         flaggedClosings: Number(closings.flagged),
-        netVarianceKobo: Number(closings.variance),
+        netVarianceMinor: Number(closings.variance),
         stillOpen: stillOpen.map((s) => ({ registerName: s.register_name, staffName: s.staff_name, openedAt: s.opened_at })),
       },
       debt: {
-        newCreditKobo: Number(debt.new_credit),
-        repaidKobo: Number(repaid.total),
-        outstandingKobo: Number(debt.outstanding),
-        over90DaysKobo: Number(debt.over90),
+        newCreditMinor: Number(debt.new_credit),
+        repaidMinor: Number(repaid.total),
+        outstandingMinor: Number(debt.outstanding),
+        over90DaysMinor: Number(debt.over90),
       },
-      wallets: { toppedUpKobo: Number(walletTopUps.total) },
+      wallets: { toppedUpMinor: Number(walletTopUps.total) },
       stock: { lowCount: low.length, lowItems: low.slice(0, 10).map((l) => ({ name: l.name, quantity: l.quantity })) },
       deliveries: {
         delivered: Number(deliveries.delivered),
         pending: Number(deliveries.pending),
         failed: Number(deliveries.failed),
-        cashWithDriversKobo: Number(driverCash.total),
+        cashWithDriversMinor: Number(driverCash.total),
       },
     };
   }

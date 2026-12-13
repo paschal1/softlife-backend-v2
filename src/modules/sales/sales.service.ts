@@ -10,6 +10,7 @@ import type { AuthContext } from '../../auth/auth.types';
 import { ManagerApproval } from '../../auth/manager-approval.service';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
+import { formatMoney } from '../../common/money';
 import { decodeCursor, encodeCursor } from '../../common/pagination';
 import { isSupervisor } from '../../common/roles';
 import type { DB } from '../../database/database.types';
@@ -88,7 +89,7 @@ export class SalesService {
 
         const org = await trx
           .selectFrom('organizations')
-          .select(['enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo'])
+          .select(['enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo', 'currency'])
           .executeTakeFirstOrThrow();
         if (!org.enabled_order_types.includes(dto.orderType)) {
           throw new BadRequestException(`${dto.orderType} orders are not enabled for this business`);
@@ -146,19 +147,19 @@ export class SalesService {
         const catalog = new Map<string, PricedProduct>(
           productRows.map((p) => [
             p.id,
-            { id: p.id, name: p.name, unit: p.unit, sellingPriceKobo: p.selling_price_kobo, wholesalePriceKobo: p.wholesale_price_kobo },
+            { id: p.id, name: p.name, unit: p.unit, sellingPriceMinor: p.selling_price_kobo, wholesalePriceMinor: p.wholesale_price_kobo },
           ]),
         );
         const lines = dto.items.map((i) => ({
           productId: i.productId,
           quantity: i.quantity,
-          discountKobo: i.discountKobo,
-          unitPriceKobo: offline ? (i as { unitPriceKobo?: number }).unitPriceKobo : undefined,
+          discountMinor: i.discountMinor,
+          unitPriceMinor: offline ? (i as { unitPriceMinor?: number }).unitPriceMinor : undefined,
         }));
         const priced = priceSale(lines, catalog, dto.orderType);
         const priceMismatches = priced.lines
-          .filter((l) => l.unitPriceKobo !== l.catalogPriceKobo)
-          .map((l) => ({ productId: l.productId, chargedKobo: l.unitPriceKobo, catalogKobo: l.catalogPriceKobo }));
+          .filter((l) => l.unitPriceMinor !== l.catalogPriceMinor)
+          .map((l) => ({ productId: l.productId, chargedMinor: l.unitPriceMinor, catalogMinor: l.catalogPriceMinor }));
         if (offline && priceMismatches.length > 0) offline.flags.push('price_differs_from_catalogue');
 
         // Offline: the wallet may have been spent on another till meanwhile. Charge what is
@@ -167,51 +168,51 @@ export class SalesService {
         const walletPayment = payments.find((p) => p.method === 'wallet');
         if (offline && customer && walletPayment) {
           const available = await this.wallets.balance(trx, customer.id);
-          if (available < walletPayment.amountKobo) {
-            const shortfall = walletPayment.amountKobo - available;
+          if (available < walletPayment.amountMinor) {
+            const shortfall = walletPayment.amountMinor - available;
             payments = payments.filter((p) => p !== walletPayment);
-            if (available > 0) payments.push({ ...walletPayment, amountKobo: available });
+            if (available > 0) payments.push({ ...walletPayment, amountMinor: available });
             const credit = payments.find((p) => p.method === 'credit');
             payments = credit
-              ? payments.map((p) => (p === credit ? { ...p, amountKobo: p.amountKobo + shortfall } : p))
-              : [...payments, { method: 'credit' as const, amountKobo: shortfall }];
+              ? payments.map((p) => (p === credit ? { ...p, amountMinor: p.amountMinor + shortfall } : p))
+              : [...payments, { method: 'credit' as const, amountMinor: shortfall }];
             offline.flags.push('wallet_shortfall_moved_to_credit');
           }
         }
-        const plan = planPayments(priced.totalKobo, payments);
+        const plan = planPayments(priced.totalMinor, payments, org.currency);
 
         // ── Approvals: discounts and soft credit-limit overrides ───────────────
         const approvalReasons: string[] = [];
-        let creditDetail: { limitKobo: number; projectedKobo: number } | null = null;
+        let creditDetail: { limitMinor: number; projectedMinor: number } | null = null;
 
-        if (priced.discountKobo > 0 && !isSupervisor(auth.role)) approvalReasons.push('discount');
+        if (priced.discountMinor > 0 && !isSupervisor(auth.role)) approvalReasons.push('discount');
 
-        if (plan.creditKobo > 0 && customer) {
+        if (plan.creditMinor > 0 && customer) {
           const outstanding = await this.outstandingDebt(trx, customer.id);
           const decision = decideCredit(
             outstanding,
-            plan.creditKobo,
+            plan.creditMinor,
             customer.credit_limit_kobo ?? org.default_credit_limit_kobo,
             org.credit_limit_mode,
           );
           if (decision.outcome === 'blocked' && offline) {
-            creditDetail = { limitKobo: decision.limitKobo, projectedKobo: decision.projectedKobo };
+            creditDetail = { limitMinor: decision.limitMinor, projectedMinor: decision.projectedMinor };
             offline.flags.push('credit_limit_exceeded');
           } else if (decision.outcome === 'blocked') {
             throw new HttpException(
               {
                 statusCode: HttpStatus.CONFLICT,
                 error: 'CREDIT_LIMIT_EXCEEDED',
-                message: `${customer.name} would owe ${decision.projectedKobo} kobo, over their ${decision.limitKobo} kobo limit`,
-                limitKobo: decision.limitKobo,
-                projectedKobo: decision.projectedKobo,
-                outstandingKobo: outstanding,
+                message: `${customer.name} would owe ${formatMoney(decision.projectedMinor, org.currency)}, over their ${formatMoney(decision.limitMinor, org.currency)} limit`,
+                limitMinor: decision.limitMinor,
+                projectedMinor: decision.projectedMinor,
+                outstandingMinor: outstanding,
               },
               HttpStatus.CONFLICT,
             );
           }
           if (decision.outcome === 'needs_approval') {
-            creditDetail = { limitKobo: decision.limitKobo, projectedKobo: decision.projectedKobo };
+            creditDetail = { limitMinor: decision.limitMinor, projectedMinor: decision.projectedMinor };
             if (!isSupervisor(auth.role)) approvalReasons.push('credit_limit');
           }
         }
@@ -256,13 +257,13 @@ export class SalesService {
             cashier_id: auth.userId,
             customer_id: customer?.id ?? null,
             order_type: dto.orderType,
-            subtotal_kobo: priced.subtotalKobo,
-            discount_kobo: priced.discountKobo,
-            total_kobo: priced.totalKobo,
-            paid_kobo: plan.paidKobo,
-            credit_kobo: plan.creditKobo,
-            change_kobo: plan.changeKobo,
-            cod_kobo: plan.codKobo,
+            subtotal_kobo: priced.subtotalMinor,
+            discount_kobo: priced.discountMinor,
+            total_kobo: priced.totalMinor,
+            paid_kobo: plan.paidMinor,
+            credit_kobo: plan.creditMinor,
+            change_kobo: plan.changeMinor,
+            cod_kobo: plan.codMinor,
             fulfilment,
             delivery_address: fulfilment === 'delivery' ? (dto.delivery?.address?.trim() ?? null) : null,
             delivery_date: dto.delivery?.date ?? null,
@@ -286,9 +287,9 @@ export class SalesService {
               product_name: l.productName,
               unit: l.unit,
               quantity: l.quantity,
-              unit_price_kobo: l.unitPriceKobo,
-              discount_kobo: l.discountKobo,
-              line_total_kobo: l.lineTotalKobo,
+              unit_price_kobo: l.unitPriceMinor,
+              discount_kobo: l.discountMinor,
+              line_total_kobo: l.lineTotalMinor,
             })),
           )
           .execute();
@@ -312,16 +313,16 @@ export class SalesService {
         }
 
         // DEBT-01: the credit portion becomes a debt on the customer's account.
-        const debtId = plan.creditKobo > 0 ? uuidv7() : null;
+        const debtId = plan.creditMinor > 0 ? uuidv7() : null;
         if (debtId && customer) {
           await trx
             .insertInto('debt_records')
-            .values({ id: debtId, organization_id: auth.organizationId, customer_id: customer.id, sale_id: saleId, amount_kobo: plan.creditKobo })
+            .values({ id: debtId, organization_id: auth.organizationId, customer_id: customer.id, sale_id: saleId, amount_kobo: plan.creditMinor })
             .execute();
         }
 
         // WAL-02: the wallet portion leaves the wallet (the database refuses to overdraw it).
-        const walletTxnId = plan.walletKobo > 0 ? uuidv7() : null;
+        const walletTxnId = plan.walletMinor > 0 ? uuidv7() : null;
         let walletBalanceAfter: number | null = null;
         if (walletTxnId && customer) {
           walletBalanceAfter = (
@@ -330,19 +331,19 @@ export class SalesService {
               organizationId: auth.organizationId,
               customerId: customer.id,
               type: 'payment',
-              amountKobo: -plan.walletKobo,
+              amountMinor: -plan.walletMinor,
               actorId: auth.userId,
               referenceType: 'sale',
               referenceId: saleId,
             })
-          ).balanceAfterKobo;
+          ).balanceAfterMinor;
         }
 
         // Cash goes into the till, so EOD expects it.
-        if (plan.cashKobo > 0) {
+        if (plan.cashMinor > 0) {
           await this.registers.recordCashInOpenSession(trx, auth, {
             kind: 'cash_sale',
-            amountKobo: plan.cashKobo,
+            amountMinor: plan.cashMinor,
             referenceType: 'sale',
             referenceId: saleId,
             action: 'making sales',
@@ -358,9 +359,9 @@ export class SalesService {
                 organization_id: auth.organizationId,
                 sale_id: saleId,
                 method: p.method,
-                amount_kobo: p.amountKobo,
+                amount_kobo: p.amountMinor,
                 reference: p.reference?.trim() || null,
-                tendered_kobo: p.tenderedKobo ?? null,
+                tendered_kobo: p.tenderedMinor ?? null,
                 wallet_transaction_id: p.method === 'wallet' ? walletTxnId : null,
                 debt_record_id: p.method === 'credit' ? debtId : null,
               })),
@@ -381,7 +382,7 @@ export class SalesService {
                 address: fulfilment === 'delivery' ? (dto.delivery.address?.trim() ?? null) : null,
                 scheduledDate: dto.delivery.date,
                 driverId: fulfilment === 'delivery' ? (dto.delivery.driverId ?? null) : null,
-                codKobo: plan.codKobo,
+                codMinor: plan.codMinor,
               })
             : null;
 
@@ -398,14 +399,14 @@ export class SalesService {
             orderType: dto.orderType,
             customerId: customer?.id ?? null,
             registerSessionId: session.id,
-            subtotalKobo: priced.subtotalKobo,
-            discountKobo: priced.discountKobo,
-            totalKobo: priced.totalKobo,
-            creditKobo: plan.creditKobo,
-            items: priced.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitPriceKobo: l.unitPriceKobo, lineTotalKobo: l.lineTotalKobo })),
-            payments: payments.map((p) => ({ method: p.method, amountKobo: p.amountKobo })),
+            subtotalMinor: priced.subtotalMinor,
+            discountMinor: priced.discountMinor,
+            totalMinor: priced.totalMinor,
+            creditMinor: plan.creditMinor,
+            items: priced.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitPriceMinor: l.unitPriceMinor, lineTotalMinor: l.lineTotalMinor })),
+            payments: payments.map((p) => ({ method: p.method, amountMinor: p.amountMinor })),
             delivery: queued && dto.delivery
-              ? { deliveryId: queued.deliveryId, fulfilment, date: dto.delivery.date, driverId: dto.delivery.driverId ?? null, codKobo: plan.codKobo }
+              ? { deliveryId: queued.deliveryId, fulfilment, date: dto.delivery.date, driverId: dto.delivery.driverId ?? null, codMinor: plan.codMinor }
               : null,
             approvedBy,
             approvalReasons: recordedReasons,
@@ -428,7 +429,7 @@ export class SalesService {
             type: EventTypes.DebtCreated,
             aggregateType: 'customer',
             aggregateId: customer.id,
-            payload: { debtRecordId: debtId, saleId, amountKobo: plan.creditKobo },
+            payload: { debtRecordId: debtId, saleId, amountMinor: plan.creditMinor },
           });
         }
         if (walletTxnId && customer) {
@@ -437,7 +438,7 @@ export class SalesService {
             type: EventTypes.WalletDebited,
             aggregateType: 'customer',
             aggregateId: customer.id,
-            payload: { transactionId: walletTxnId, saleId, amountKobo: -plan.walletKobo, after: { balanceKobo: walletBalanceAfter } },
+            payload: { transactionId: walletTxnId, saleId, amountMinor: -plan.walletMinor, after: { balanceMinor: walletBalanceAfter } },
           });
         }
         if (creditDetail && customer) {
@@ -492,8 +493,8 @@ export class SalesService {
 
       const payments = await trx.selectFrom('sale_payments').selectAll().where('sale_id', '=', saleId).execute();
       const sum = (method: string) => payments.filter((p) => p.method === method).reduce((t, p) => t + p.amount_kobo, 0);
-      const cashKobo = sum('cash');
-      const walletKobo = sum('wallet');
+      const cashMinor = sum('cash');
+      const walletMinor = sum('wallet');
 
       // Credit: cancel the debt, unless the customer has already paid some of it.
       const debt = await trx.selectFrom('debt_records').selectAll().where('sale_id', '=', saleId).forUpdate().executeTakeFirst();
@@ -507,10 +508,10 @@ export class SalesService {
       }
 
       // Cash comes out of a till, so the voider must be clocked in to hand it back.
-      if (cashKobo > 0) {
+      if (cashMinor > 0) {
         await this.registers.recordCashInOpenSession(trx, auth, {
           kind: 'cash_refund',
-          amountKobo: -cashKobo,
+          amountMinor: -cashMinor,
           referenceType: 'sale_void',
           referenceId: saleId,
           action: 'refunding cash',
@@ -518,14 +519,14 @@ export class SalesService {
       }
 
       let walletRefundTxn: string | null = null;
-      if (walletKobo > 0 && sale.customer_id) {
+      if (walletMinor > 0 && sale.customer_id) {
         walletRefundTxn = uuidv7();
         await this.wallets.record(trx, {
           id: walletRefundTxn,
           organizationId: auth.organizationId,
           customerId: sale.customer_id,
           type: 'refund',
-          amountKobo: walletKobo,
+          amountMinor: walletMinor,
           actorId: auth.userId,
           referenceType: 'sale_void',
           referenceId: saleId,
@@ -563,11 +564,11 @@ export class SalesService {
 
       const manualRefunds: ManualRefundDto[] = payments
         .filter((p): p is typeof p & { method: 'transfer' | 'card' } => p.method === 'transfer' || p.method === 'card')
-        .map((p) => ({ method: p.method, amountKobo: p.amount_kobo, reference: p.reference }));
+        .map((p) => ({ method: p.method, amountMinor: p.amount_kobo, reference: p.reference }));
       const reversed = {
-        cashRefundKobo: cashKobo,
-        walletRefundKobo: walletKobo,
-        debtVoidedKobo: debt?.amount_kobo ?? 0,
+        cashRefundMinor: cashMinor,
+        walletRefundMinor: walletMinor,
+        debtVoidedMinor: debt?.amount_kobo ?? 0,
         stockLinesRestored: tracked.length,
       };
 
@@ -580,7 +581,7 @@ export class SalesService {
           number: sale.number,
           reason,
           approvedBy: approverId,
-          before: { status: 'completed', totalKobo: sale.total_kobo },
+          before: { status: 'completed', totalMinor: sale.total_kobo },
           after: { status: 'voided' },
           reversed,
           manualRefunds,
@@ -592,7 +593,7 @@ export class SalesService {
           aggregateType: 'customer',
           aggregateId: sale.customer_id,
           locationId: sale.location_id,
-          payload: { debtRecordId: debt.id, saleId, amountKobo: debt.amount_kobo },
+          payload: { debtRecordId: debt.id, saleId, amountMinor: debt.amount_kobo },
         });
       }
       if (walletRefundTxn && sale.customer_id) {
@@ -601,7 +602,7 @@ export class SalesService {
           aggregateType: 'customer',
           aggregateId: sale.customer_id,
           locationId: sale.location_id,
-          payload: { transactionId: walletRefundTxn, saleId, amountKobo: walletKobo },
+          payload: { transactionId: walletRefundTxn, saleId, amountMinor: walletMinor },
         });
       }
 
@@ -654,8 +655,8 @@ export class SalesService {
         number: r.number,
         status: r.status,
         orderType: r.order_type,
-        totalKobo: r.total_kobo,
-        creditKobo: r.credit_kobo,
+        totalMinor: r.total_kobo,
+        creditMinor: r.credit_kobo,
         cashierId: r.cashier_id,
         cashierName: r.cashier_name,
         customerName: r.customer_name,
@@ -713,8 +714,8 @@ export class SalesService {
       number: s.number,
       status: s.status,
       orderType: s.order_type,
-      totalKobo: s.total_kobo,
-      creditKobo: s.credit_kobo,
+      totalMinor: s.total_kobo,
+      creditMinor: s.credit_kobo,
       cashierId: s.cashier_id,
       cashierName: s.cashier_name,
       customerName: s.customer_name,
@@ -725,21 +726,21 @@ export class SalesService {
       registerName: s.register_name,
       registerSessionId: s.register_session_id,
       customer: s.customer_id && s.customer_name ? { id: s.customer_id, name: s.customer_name, phone: s.customer_phone } : null,
-      subtotalKobo: s.subtotal_kobo,
-      discountKobo: s.discount_kobo,
-      paidKobo: s.paid_kobo,
-      changeKobo: s.change_kobo,
+      subtotalMinor: s.subtotal_kobo,
+      discountMinor: s.discount_kobo,
+      paidMinor: s.paid_kobo,
+      changeMinor: s.change_kobo,
       items: items.map((i) => ({
         lineNo: i.line_no,
         productId: i.product_id,
         productName: i.product_name,
         unit: i.unit,
         quantity: i.quantity,
-        unitPriceKobo: i.unit_price_kobo,
-        discountKobo: i.discount_kobo,
-        lineTotalKobo: i.line_total_kobo,
+        unitPriceMinor: i.unit_price_kobo,
+        discountMinor: i.discount_kobo,
+        lineTotalMinor: i.line_total_kobo,
       })),
-      payments: payments.map((p) => ({ method: p.method, amountKobo: p.amount_kobo, tenderedKobo: p.tendered_kobo, reference: p.reference })),
+      payments: payments.map((p) => ({ method: p.method, amountMinor: p.amount_kobo, tenderedMinor: p.tendered_kobo, reference: p.reference })),
       delivery:
         s.dl_id && s.dl_fulfilment && s.dl_status && s.dl_date
           ? {
@@ -750,7 +751,7 @@ export class SalesService {
               date: s.dl_date,
               driverId: s.dl_driver_id,
               driverName: s.driver_name,
-              codKobo: s.cod_kobo,
+              codMinor: s.cod_kobo,
               confirmationCode: viewer?.role === 'driver' ? null : s.dl_code,
             }
           : null,

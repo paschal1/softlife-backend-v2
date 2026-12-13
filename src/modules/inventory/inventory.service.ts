@@ -41,7 +41,7 @@ export class InventoryService {
           locationId: dto.locationId,
           type: 'purchase',
           quantityDelta: i.quantity,
-          unitCostKobo: i.unitCostKobo ?? null,
+          unitCostMinor: i.unitCostMinor ?? null,
           reason: dto.note ?? null,
         })),
         { organizationId: auth.organizationId, actorId: auth.userId, batchId },
@@ -55,7 +55,7 @@ export class InventoryService {
         payload: {
           supplierName: dto.supplierName?.trim() || null,
           note: dto.note?.trim() || null,
-          items: dto.items.map((i) => ({ productId: i.productId, quantity: i.quantity, unitCostKobo: i.unitCostKobo ?? null })),
+          items: dto.items.map((i) => ({ productId: i.productId, quantity: i.quantity, unitCostMinor: i.unitCostMinor ?? null })),
         },
       });
 
@@ -222,7 +222,7 @@ export class InventoryService {
         locationName: r.location_name,
         type: r.type,
         quantityDelta: r.quantity_delta,
-        unitCostKobo: r.unit_cost_kobo,
+        unitCostMinor: r.unit_cost_kobo,
         reason: r.reason,
         referenceType: r.reference_type,
         referenceId: r.reference_id,

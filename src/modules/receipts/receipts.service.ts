@@ -45,7 +45,7 @@ export class ReceiptsService {
   private async load(organizationId: string, viewer: AuthContext | null, saleId: string): Promise<ReceiptData> {
     return this.tenantDb.forOrganization(organizationId, async (trx) => {
       const sale = await this.sales.detail(trx, viewer, saleId);
-      const org = await trx.selectFrom('organizations').select(['name', 'timezone']).executeTakeFirstOrThrow();
+      const org = await trx.selectFrom('organizations').select(['name', 'timezone', 'currency']).executeTakeFirstOrThrow();
       const branch = await trx
         .selectFrom('locations')
         .select(['name', 'address', 'phone'])
@@ -53,6 +53,7 @@ export class ReceiptsService {
         .executeTakeFirstOrThrow();
       return {
         businessName: org.name,
+        currency: org.currency,
         branchName: branch.name,
         branchAddress: branch.address,
         branchPhone: branch.phone,
@@ -67,16 +68,16 @@ export class ReceiptsService {
           name: i.productName,
           quantity: i.quantity,
           unit: i.unit,
-          unitPriceKobo: i.unitPriceKobo,
-          discountKobo: i.discountKobo,
-          lineTotalKobo: i.lineTotalKobo,
+          unitPriceMinor: i.unitPriceMinor,
+          discountMinor: i.discountMinor,
+          lineTotalMinor: i.lineTotalMinor,
         })),
-        subtotalKobo: sale.subtotalKobo,
-        discountKobo: sale.discountKobo,
-        totalKobo: sale.totalKobo,
+        subtotalMinor: sale.subtotalMinor,
+        discountMinor: sale.discountMinor,
+        totalMinor: sale.totalMinor,
         payments: sale.payments,
-        changeKobo: sale.changeKobo,
-        creditKobo: sale.creditKobo,
+        changeMinor: sale.changeMinor,
+        creditMinor: sale.creditMinor,
         delivery: sale.delivery
           ? {
               fulfilment: sale.delivery.fulfilment,
@@ -84,7 +85,7 @@ export class ReceiptsService {
               date: sale.delivery.date,
               // Only while it's still useful: once delivered or cancelled the code proves nothing.
               code: ['delivered', 'cancelled'].includes(sale.delivery.status) ? null : sale.delivery.confirmationCode,
-              codKobo: sale.delivery.codKobo,
+              codMinor: sale.delivery.codMinor,
             }
           : null,
         status: sale.status,

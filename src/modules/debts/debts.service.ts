@@ -62,16 +62,18 @@ export class DebtsService {
           .execute();
         if (dto.debtRecordId && debts.length === 0) throw new BadRequestException('That debt is not open for this customer');
 
+        const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
         const allocations = allocateRepayment(
-          dto.amountKobo,
-          debts.map((d) => ({ id: d.id, outstandingKobo: d.amount_kobo - d.paid_kobo })),
+          dto.amountMinor,
+          debts.map((d) => ({ id: d.id, outstandingMinor: d.amount_kobo - d.paid_kobo })),
+          currency,
         );
 
         const till =
           dto.method === 'cash'
             ? await this.registers.recordCashInOpenSession(trx, auth, {
                 kind: 'debt_repayment',
-                amountKobo: dto.amountKobo,
+                amountMinor: dto.amountMinor,
                 referenceType: 'debt_repayment',
                 referenceId: id,
                 action: 'taking cash',
@@ -85,7 +87,7 @@ export class DebtsService {
             organizationId: auth.organizationId,
             customerId,
             type: 'payment',
-            amountKobo: -dto.amountKobo,
+            amountMinor: -dto.amountMinor,
             actorId: auth.userId,
             referenceType: 'debt_repayment',
             referenceId: id,
@@ -98,7 +100,7 @@ export class DebtsService {
             id,
             organization_id: auth.organizationId,
             customer_id: customerId,
-            amount_kobo: dto.amountKobo,
+            amount_kobo: dto.amountMinor,
             method: dto.method,
             reference: dto.reference?.trim() || null,
             note: dto.note?.trim() || null,
@@ -117,7 +119,7 @@ export class DebtsService {
               organization_id: auth.organizationId,
               repayment_id: id,
               debt_record_id: a.debtRecordId,
-              amount_kobo: a.amountKobo,
+              amount_kobo: a.amountMinor,
             })),
           )
           .execute();
@@ -129,12 +131,12 @@ export class DebtsService {
           aggregateId: customerId,
           payload: {
             repaymentId: id,
-            amountKobo: dto.amountKobo,
+            amountMinor: dto.amountMinor,
             method: dto.method,
             reference: dto.reference?.trim() || null,
-            allocations: allocations.map((a) => ({ debtRecordId: a.debtRecordId, amountKobo: a.amountKobo })),
-            before: { outstandingKobo: outstandingAfter + dto.amountKobo },
-            after: { outstandingKobo: outstandingAfter },
+            allocations: allocations.map((a) => ({ debtRecordId: a.debtRecordId, amountMinor: a.amountMinor })),
+            before: { outstandingMinor: outstandingAfter + dto.amountMinor },
+            after: { outstandingMinor: outstandingAfter },
           },
         });
         if (walletTxnId) {
@@ -142,7 +144,7 @@ export class DebtsService {
             type: EventTypes.WalletDebited,
             aggregateType: 'customer',
             aggregateId: customerId,
-            payload: { transactionId: walletTxnId, repaymentId: id, amountKobo: -dto.amountKobo },
+            payload: { transactionId: walletTxnId, repaymentId: id, amountMinor: -dto.amountMinor },
           });
         }
 
@@ -171,16 +173,16 @@ export class DebtsService {
 
       const aging = emptyTotals();
       const debts = rows.map((d) => {
-        const outstandingKobo = d.status === 'open' ? d.amount_kobo - d.paid_kobo : 0;
+        const outstandingMinor = d.status === 'open' ? d.amount_kobo - d.paid_kobo : 0;
         const ageDays = ageInDays(d.created_at, asOf);
-        if (outstandingKobo > 0) addToTotals(aging, outstandingKobo, d.created_at, asOf);
+        if (outstandingMinor > 0) addToTotals(aging, outstandingMinor, d.created_at, asOf);
         return {
           id: d.id,
           saleId: d.sale_id,
           saleNumber: d.number,
-          amountKobo: d.amount_kobo,
-          paidKobo: d.paid_kobo,
-          outstandingKobo,
+          amountMinor: d.amount_kobo,
+          paidMinor: d.paid_kobo,
+          outstandingMinor,
           status: d.status,
           createdAt: d.created_at,
           ageDays,
@@ -188,7 +190,7 @@ export class DebtsService {
         };
       });
 
-      return { customerId, customerName: customer.name, outstandingKobo: aging.totalKobo, aging, debts };
+      return { customerId, customerName: customer.name, outstandingMinor: aging.totalMinor, aging, debts };
     });
   }
 
@@ -229,7 +231,7 @@ export class DebtsService {
         ...e.totals,
       }))
       .filter((c) => AGING_BUCKETS.indexOf(bucketFor(c.oldestDays)) >= minBucketIndex)
-      .sort((a, b) => b.oldestDays - a.oldestDays || b.totalKobo - a.totalKobo);
+      .sort((a, b) => b.oldestDays - a.oldestDays || b.totalMinor - a.totalMinor);
 
     return { asOf, totals, customers };
   }
@@ -258,7 +260,7 @@ export class DebtsService {
   private async result(trx: Trx, customerId: string, repaymentId: string, replayed: boolean): Promise<RepaymentResultDto> {
     const repayment = await this.loadRepayment(trx, repaymentId);
     if (repayment.customerId !== customerId) throw new BadRequestException('This repayment id belongs to another customer');
-    return { repayment, outstandingAfterKobo: await this.outstanding(trx, customerId), replayed };
+    return { repayment, outstandingAfterMinor: await this.outstanding(trx, customerId), replayed };
   }
 
   private async loadRepayment(trx: Trx, id: string): Promise<RepaymentDto> {
@@ -280,7 +282,7 @@ export class DebtsService {
     return {
       id: r.id,
       customerId: r.customer_id,
-      amountKobo: r.amount_kobo,
+      amountMinor: r.amount_kobo,
       method: r.method,
       reference: r.reference,
       note: r.note,
@@ -288,7 +290,7 @@ export class DebtsService {
       createdById: r.created_by,
       createdByName: r.created_by_name,
       createdAt: r.created_at,
-      allocations: allocations.map((a) => ({ debtRecordId: a.debt_record_id, saleId: a.sale_id, saleNumber: a.number, amountKobo: a.amount_kobo })),
+      allocations: allocations.map((a) => ({ debtRecordId: a.debt_record_id, saleId: a.sale_id, saleNumber: a.number, amountMinor: a.amount_kobo })),
     };
   }
 

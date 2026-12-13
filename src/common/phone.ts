@@ -1,16 +1,33 @@
-/**
- * Normalizes phone numbers so "0803 123 4567", "08031234567", "2348031234567"
- * and "+234 803 123 4567" all resolve to the same login identity: "+2348031234567".
- *
- * Nigeria-first by design (the launch market). When SoftLife expands to other
- * countries, pass the organization's country code instead of the default.
- */
-export function normalizePhone(input: string, defaultCountryCode = '234'): string {
-  const trimmed = input.trim();
-  const digits = trimmed.replace(/\D/g, '');
+import { getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 
-  if (trimmed.startsWith('+')) return `+${digits}`;
-  if (digits.startsWith(defaultCountryCode)) return `+${digits}`;
-  if (digits.startsWith('0')) return `+${defaultCountryCode}${digits.slice(1)}`;
-  return `+${defaultCountryCode}${digits}`;
+/**
+ * Turns whatever someone typed into one international form (E.164), using the business's
+ * country for local formats: "0803 123 4567" in NG and "+234 803 123 4567" are the same
+ * login; "024 123 4567" in GH becomes +233241234567. Returns null if it can't be a number.
+ */
+export function normalizePhone(input: string, country: string): string | null {
+  const text = input.trim();
+  const direct = parse(text, country.toUpperCase() as CountryCode);
+  if (direct) return direct;
+  // An international number typed without its "+", e.g. "2348031234567".
+  const digits = text.replace(/\D/g, '');
+  return digits.length >= 8 ? parse(`+${digits}`) : null;
+}
+
+/** "NG" -> "234". Null for unknown country codes. */
+export function callingCode(country: string): string | null {
+  try {
+    return getCountryCallingCode(country.toUpperCase() as CountryCode);
+  } catch {
+    return null;
+  }
+}
+
+function parse(text: string, country?: CountryCode): string | null {
+  try {
+    const parsed = parsePhoneNumberFromString(text, country);
+    return parsed?.isPossible() ? parsed.number : null;
+  } catch {
+    return null;
+  }
 }

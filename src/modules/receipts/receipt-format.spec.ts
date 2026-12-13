@@ -1,7 +1,8 @@
-import { escapeHtml, formatAmount, ReceiptData, renderHtml, renderText } from './receipt-format';
+import { escapeHtml, ReceiptData, renderHtml, renderText } from './receipt-format';
 
 const receipt: ReceiptData = {
   businessName: 'Aqua Pure Water',
+  currency: 'NGN',
   branchName: 'Rumuola Outlet',
   branchAddress: '12 Rumuola Road, Port Harcourt',
   branchPhone: '+2348031234567',
@@ -13,32 +14,19 @@ const receipt: ReceiptData = {
   customerName: 'Mama Nkechi',
   orderType: 'walk_in',
   items: [
-    { name: 'Pure Water (Bag of 20 sachets)', quantity: 10, unit: 'bag', unitPriceKobo: 30_000, discountKobo: 0, lineTotalKobo: 300_000 },
-    { name: 'Bottled Water 75cl (Pack of 12)', quantity: 1, unit: 'pack', unitPriceKobo: 250_000, discountKobo: 50_000, lineTotalKobo: 200_000 },
+    { name: 'Pure Water (Bag of 20 sachets)', quantity: 10, unit: 'bag', unitPriceMinor: 30_000, discountMinor: 0, lineTotalMinor: 300_000 },
+    { name: 'Bottled Water 75cl (Pack of 12)', quantity: 1, unit: 'pack', unitPriceMinor: 250_000, discountMinor: 50_000, lineTotalMinor: 200_000 },
   ],
-  subtotalKobo: 550_000,
-  discountKobo: 50_000,
-  totalKobo: 500_000,
-  payments: [{ method: 'cash', amountKobo: 500_000, tenderedKobo: 1_000_000, reference: null }],
-  changeKobo: 500_000,
-  creditKobo: 0,
+  subtotalMinor: 550_000,
+  discountMinor: 50_000,
+  totalMinor: 500_000,
+  payments: [{ method: 'cash', amountMinor: 500_000, tenderedMinor: 1_000_000, reference: null }],
+  changeMinor: 500_000,
+  creditMinor: 0,
   delivery: null,
   status: 'completed',
   voidReason: null,
 };
-
-describe('formatAmount', () => {
-  it.each([
-    [0, '0.00'],
-    [5, '0.05'],
-    [100, '1.00'],
-    [123_456, '1,234.56'],
-    [100_000_000_00, '100,000,000.00'],
-    [-2_550, '-25.50'],
-  ])('%i kobo -> %s', (kobo, text) => {
-    expect(formatAmount(kobo)).toBe(text);
-  });
-});
 
 describe('renderText', () => {
   it.each([32, 48] as const)('never exceeds %i columns', (width) => {
@@ -52,6 +40,12 @@ describe('renderText', () => {
     expect(text).toContain('5,000.00');
     expect(text).toContain('Change');
     expect(text).not.toContain('₦');
+  });
+
+  it('uses the business currency, not naira, for other countries', () => {
+    const text = renderText({ ...receipt, currency: 'GHS' });
+    expect(text).toContain('TOTAL (GHS)');
+    expect(renderHtml({ ...receipt, currency: 'GHS' })).toContain('GH₵5,000.00');
   });
 
   it('marks voided receipts', () => {

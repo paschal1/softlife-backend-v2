@@ -8,16 +8,16 @@ import {
   type WalletTransactionType,
 } from '../../../database/database.types';
 
-const MAX_KOBO = 100_000_000_000;
+const MAX_MINOR = 100_000_000_000;
 
 export class TopUpWalletDto {
   /** Optional client-generated UUIDv7: resubmitting is a safe no-op. */
   @IsOptional() @IsUUID()
   id?: string;
 
-  /** Amount added, in kobo. */
-  @IsInt() @Min(1) @Max(MAX_KOBO)
-  amountKobo!: number;
+  /** Amount added, in minor units. */
+  @IsInt() @Min(1) @Max(MAX_MINOR)
+  amountMinor!: number;
 
   @ApiProperty({
     enum: PAYMENT_METHODS_IN,
@@ -36,9 +36,9 @@ export class AdjustWalletDto {
   @IsOptional() @IsUUID()
   id?: string;
 
-  /** Signed kobo: positive credits the wallet, negative debits it. Cannot take it below zero. */
-  @IsInt() @NotEquals(0) @Min(-MAX_KOBO) @Max(MAX_KOBO)
-  amountKobo!: number;
+  /** Signed, in minor units: positive credits the wallet, negative debits it. Cannot take it below zero. */
+  @IsInt() @NotEquals(0) @Min(-MAX_MINOR) @Max(MAX_MINOR)
+  amountMinor!: number;
 
   /** Required. e.g. "Top-up recorded twice on 3 March". */
   @IsString() @IsNotEmpty() @MaxLength(300)
@@ -61,10 +61,10 @@ export class WalletTransactionDto {
   type!: WalletTransactionType;
 
   /** Signed: negative when money left the wallet. */
-  amountKobo!: number;
+  amountMinor!: number;
 
   /** Wallet balance right after this transaction. Lets anyone verify the history line by line (WAL-03). */
-  balanceAfterKobo!: number;
+  balanceAfterMinor!: number;
 
   @ApiProperty({ enum: PAYMENT_METHODS_IN, nullable: true })
   method!: MoneyInMethod | null;
@@ -96,14 +96,14 @@ export class WalletTransactionDto {
 
 export class WalletOperationResultDto {
   transaction!: WalletTransactionDto;
-  balanceKobo!: number;
+  balanceMinor!: number;
   /** True when this id was already processed and nothing new was recorded. */
   replayed!: boolean;
 }
 
 export class WalletTransactionPageDto {
-  /** Current balance: equals the balanceAfterKobo of the newest transaction. */
-  balanceKobo!: number;
+  /** Current balance: equals the balanceAfterMinor of the newest transaction. */
+  balanceMinor!: number;
 
   @ApiProperty({ type: [WalletTransactionDto] })
   items!: WalletTransactionDto[];

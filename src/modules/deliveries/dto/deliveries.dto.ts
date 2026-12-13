@@ -19,7 +19,7 @@ import {
 } from 'class-validator';
 import { COLLECTION_METHODS, DELIVERY_STATUSES, type CollectionMethod, type DeliveryStatus, type Fulfilment } from '../../../database/database.types';
 
-const MAX_KOBO = 100_000_000_000;
+const MAX_MINOR = 100_000_000_000;
 
 // ─── Requests ───────────────────────────────────────────────────────────────────
 
@@ -72,8 +72,8 @@ export class CollectionInputDto {
   @IsIn(COLLECTION_METHODS)
   method!: CollectionMethod;
 
-  @IsInt() @Min(1) @Max(MAX_KOBO)
-  amountKobo!: number;
+  @IsInt() @Min(1) @Max(MAX_MINOR)
+  amountMinor!: number;
 
   /** Required for transfers; POS slip number for card. */
   @ValidateIf((o: CollectionInputDto) => o.method === 'transfer' || o.reference !== undefined)
@@ -132,9 +132,9 @@ export class RemitCashDto {
   @IsUUID()
   driverId!: string;
 
-  /** Cash actually counted at the till, in kobo. */
-  @IsInt() @Min(0) @Max(MAX_KOBO)
-  countedKobo!: number;
+  /** Cash actually counted at the till, in minor units. */
+  @IsInt() @Min(0) @Max(MAX_MINOR)
+  countedMinor!: number;
 
   @IsOptional() @IsString() @MaxLength(300)
   note?: string;
@@ -160,7 +160,7 @@ export class DeliveryCollectionDto {
   @ApiProperty({ enum: COLLECTION_METHODS })
   method!: CollectionMethod;
 
-  amountKobo!: number;
+  amountMinor!: number;
 
   @ApiProperty({ type: String, nullable: true })
   reference!: string | null;
@@ -212,8 +212,8 @@ export class DeliveryDto {
   expectedAt!: Date | null;
 
   /** To collect at the door (pay on delivery / balance on pickup). */
-  codKobo!: number;
-  collectedKobo!: number;
+  codMinor!: number;
+  collectedMinor!: number;
 
   /** Hidden from drivers: the customer gives it to them at the door. */
   @ApiProperty({ type: String, nullable: true })
@@ -265,7 +265,7 @@ export class DriverCashDto {
   userId!: string;
   name!: string;
   /** Cash collected at doors and not yet handed in at a till. */
-  unremittedKobo!: number;
+  unremittedMinor!: number;
   collections!: number;
 
   @ApiProperty({ type: Date, nullable: true })
@@ -276,10 +276,10 @@ export class RemittanceDto {
   id!: string;
   driverId!: string;
   driverName!: string;
-  expectedKobo!: number;
-  countedKobo!: number;
+  expectedMinor!: number;
+  countedMinor!: number;
   /** counted − expected. Negative = the driver handed in less than they collected. */
-  varianceKobo!: number;
+  varianceMinor!: number;
   varianceFlagged!: boolean;
   registerSessionId!: string;
   receivedById!: string;

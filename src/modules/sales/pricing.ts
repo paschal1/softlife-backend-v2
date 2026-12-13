@@ -1,27 +1,28 @@
+import { formatMoney } from '../../common/money';
 import type { OrderType, SalePaymentMethod } from '../../database/database.types';
 
 /**
  * Pure sale arithmetic: no database, no framework. Every number the customer pays is decided
- * here, so it is unit-tested exhaustively. All amounts are integer kobo.
+ * here, so it is unit-tested exhaustively. All amounts are integer minor units of the business's currency.
  */
 
 export interface PricedProduct {
   id: string;
   name: string;
   unit: string;
-  sellingPriceKobo: number;
-  wholesalePriceKobo: number | null;
+  sellingPriceMinor: number;
+  wholesalePriceMinor: number | null;
 }
 
 export interface LineInput {
   productId: string;
   quantity: number;
-  discountKobo?: number;
+  discountMinor?: number;
   /**
    * Offline sync only: the price the till actually charged from its cached catalogue.
    * The sale already happened at this price, so it is honoured (and flagged if it differs).
    */
-  unitPriceKobo?: number;
+  unitPriceMinor?: number;
 }
 
 export interface PricedLine {
@@ -30,25 +31,28 @@ export interface PricedLine {
   productName: string;
   unit: string;
   quantity: number;
-  unitPriceKobo: number;
-  /** The catalogue price at the time the server priced it. Differs from unitPriceKobo only for offline sales. */
-  catalogPriceKobo: number;
-  discountKobo: number;
-  lineTotalKobo: number;
+  unitPriceMinor: number;
+  /** The catalogue price at the time the server priced it. Differs from unitPriceMinor only for offline sales. */
+  catalogPriceMinor: number;
+  discountMinor: number;
+  lineTotalMinor: number;
 }
 
 export interface PricedSale {
   lines: PricedLine[];
-  subtotalKobo: number;
-  discountKobo: number;
-  totalKobo: number;
+  subtotalMinor: number;
+  discountMinor: number;
+  totalMinor: number;
 }
 
 export class PricingError extends Error {}
 
+const show = (minor: number, currency?: string) => (currency ? formatMoney(minor, currency) : `${minor} (minor units)`);
+
+
 /** Wholesale orders use the wholesale price where one is set (CUST-02); everything else uses retail. */
 export function unitPriceFor(product: PricedProduct, orderType: OrderType): number {
-  return orderType === 'wholesale' && product.wholesalePriceKobo !== null ? product.wholesalePriceKobo : product.sellingPriceKobo;
+  return orderType === 'wholesale' && product.wholesalePriceMinor !== null ? product.wholesalePriceMinor : product.sellingPriceMinor;
 }
 
 export function priceSale(lines: LineInput[], products: Map<string, PricedProduct>, orderType: OrderType): PricedSale {
@@ -59,13 +63,13 @@ export function priceSale(lines: LineInput[], products: Map<string, PricedProduc
     if (!product) throw new PricingError(`Product ${line.productId} not found`);
     if (!Number.isInteger(line.quantity) || line.quantity <= 0) throw new PricingError(`Quantity for ${product.name} must be a whole number above zero`);
 
-    const catalogPriceKobo = unitPriceFor(product, orderType);
-    const unitPriceKobo = line.unitPriceKobo ?? catalogPriceKobo;
-    if (!Number.isInteger(unitPriceKobo) || unitPriceKobo < 0) throw new PricingError(`Price for ${product.name} must be whole kobo, zero or more`);
-    const gross = unitPriceKobo * line.quantity;
-    const discountKobo = line.discountKobo ?? 0;
-    if (!Number.isInteger(discountKobo) || discountKobo < 0) throw new PricingError('Discounts must be whole kobo amounts, zero or more');
-    if (discountKobo > gross) throw new PricingError(`Discount on ${product.name} is more than the line is worth`);
+    const catalogPriceMinor = unitPriceFor(product, orderType);
+    const unitPriceMinor = line.unitPriceMinor ?? catalogPriceMinor;
+    if (!Number.isInteger(unitPriceMinor) || unitPriceMinor < 0) throw new PricingError(`Price for ${product.name} must be a whole number of minor units, zero or more`);
+    const gross = unitPriceMinor * line.quantity;
+    const discountMinor = line.discountMinor ?? 0;
+    if (!Number.isInteger(discountMinor) || discountMinor < 0) throw new PricingError('Discounts must be whole numbers of minor units, zero or more');
+    if (discountMinor > gross) throw new PricingError(`Discount on ${product.name} is more than the line is worth`);
 
     return {
       lineNo: i + 1,
@@ -73,100 +77,101 @@ export function priceSale(lines: LineInput[], products: Map<string, PricedProduc
       productName: product.name,
       unit: product.unit,
       quantity: line.quantity,
-      unitPriceKobo,
-      catalogPriceKobo,
-      discountKobo,
-      lineTotalKobo: gross - discountKobo,
+      unitPriceMinor,
+      catalogPriceMinor,
+      discountMinor,
+      lineTotalMinor: gross - discountMinor,
     };
   });
 
-  const subtotalKobo = priced.reduce((s, l) => s + l.unitPriceKobo * l.quantity, 0);
-  const discountKobo = priced.reduce((s, l) => s + l.discountKobo, 0);
-  return { lines: priced, subtotalKobo, discountKobo, totalKobo: subtotalKobo - discountKobo };
+  const subtotalMinor = priced.reduce((s, l) => s + l.unitPriceMinor * l.quantity, 0);
+  const discountMinor = priced.reduce((s, l) => s + l.discountMinor, 0);
+  return { lines: priced, subtotalMinor, discountMinor, totalMinor: subtotalMinor - discountMinor };
 }
 
 export interface PaymentInput {
   method: SalePaymentMethod;
-  amountKobo: number;
+  amountMinor: number;
   /** Cash handed over. Change = tendered − amount. */
-  tenderedKobo?: number;
+  tenderedMinor?: number;
   reference?: string;
 }
 
 export interface PaymentPlan {
-  paidKobo: number; // paid now: everything except credit and pay-on-delivery
-  creditKobo: number;
-  codKobo: number;
-  cashKobo: number;
-  walletKobo: number;
-  changeKobo: number;
+  paidMinor: number; // paid now: everything except credit and pay-on-delivery
+  creditMinor: number;
+  codMinor: number;
+  cashMinor: number;
+  walletMinor: number;
+  changeMinor: number;
 }
 
 /** POS-03: the payments must add up to the total exactly. */
-export function planPayments(totalKobo: number, payments: PaymentInput[]): PaymentPlan {
-  if (payments.length === 0 && totalKobo > 0) throw new PricingError('Add at least one payment');
+/** currency (e.g. 'NGN') only makes error messages readable; the arithmetic is currency-free. */
+export function planPayments(totalMinor: number, payments: PaymentInput[], currency?: string): PaymentPlan {
+  if (payments.length === 0 && totalMinor > 0) throw new PricingError('Add at least one payment');
 
   const methodsSeen = new Set<SalePaymentMethod>();
-  let cashKobo = 0;
-  let walletKobo = 0;
-  let creditKobo = 0;
-  let codKobo = 0;
-  let otherKobo = 0;
-  let changeKobo = 0;
+  let cashMinor = 0;
+  let walletMinor = 0;
+  let creditMinor = 0;
+  let codMinor = 0;
+  let otherMinor = 0;
+  let changeMinor = 0;
 
   for (const p of payments) {
-    if (!Number.isInteger(p.amountKobo) || p.amountKobo <= 0) throw new PricingError('Each payment must be a whole kobo amount above zero');
+    if (!Number.isInteger(p.amountMinor) || p.amountMinor <= 0) throw new PricingError('Each payment must be a whole number of minor units above zero');
     // One line per method keeps receipts and reconciliation unambiguous. Two transfers? Add them up.
     if (p.method !== 'transfer' && p.method !== 'card' && methodsSeen.has(p.method)) {
       throw new PricingError(`Combine the ${p.method} payments into one`);
     }
     methodsSeen.add(p.method);
 
-    if (p.tenderedKobo !== undefined) {
+    if (p.tenderedMinor !== undefined) {
       if (p.method !== 'cash') throw new PricingError('Only cash payments take a tendered amount');
-      if (p.tenderedKobo < p.amountKobo) throw new PricingError('Cash tendered is less than the cash amount');
-      changeKobo += p.tenderedKobo - p.amountKobo;
+      if (p.tenderedMinor < p.amountMinor) throw new PricingError('Cash tendered is less than the cash amount');
+      changeMinor += p.tenderedMinor - p.amountMinor;
     }
     if (p.method === 'transfer' && !p.reference?.trim()) throw new PricingError('A transfer payment needs its reference');
 
-    if (p.method === 'cash') cashKobo += p.amountKobo;
-    else if (p.method === 'wallet') walletKobo += p.amountKobo;
-    else if (p.method === 'credit') creditKobo += p.amountKobo;
-    else if (p.method === 'pay_on_delivery') codKobo += p.amountKobo;
-    else otherKobo += p.amountKobo;
+    if (p.method === 'cash') cashMinor += p.amountMinor;
+    else if (p.method === 'wallet') walletMinor += p.amountMinor;
+    else if (p.method === 'credit') creditMinor += p.amountMinor;
+    else if (p.method === 'pay_on_delivery') codMinor += p.amountMinor;
+    else otherMinor += p.amountMinor;
   }
 
-  const sum = cashKobo + walletKobo + creditKobo + codKobo + otherKobo;
-  if (sum !== totalKobo) {
+  const sum = cashMinor + walletMinor + creditMinor + codMinor + otherMinor;
+  if (sum !== totalMinor) {
     throw new PricingError(
-      sum < totalKobo
-        ? `Payments are ${totalKobo - sum} kobo short of the ${totalKobo} kobo total`
-        : `Payments are ${sum - totalKobo} kobo more than the ${totalKobo} kobo total. For cash change, use tenderedKobo.`,
+      sum < totalMinor
+        ? `Payments are ${show(totalMinor - sum, currency)} short of the ${show(totalMinor, currency)} total`
+        : `Payments are ${show(sum - totalMinor, currency)} more than the ${show(totalMinor, currency)} total. For cash change, use tenderedMinor.`,
     );
   }
 
-  return { paidKobo: sum - creditKobo - codKobo, creditKobo, codKobo, cashKobo, walletKobo, changeKobo };
+  return { paidMinor: sum - creditMinor - codMinor, creditMinor, codMinor, cashMinor, walletMinor, changeMinor };
 }
 
 export type CreditDecision =
   | { outcome: 'ok' }
-  | { outcome: 'needs_approval'; limitKobo: number; projectedKobo: number }
-  | { outcome: 'blocked'; limitKobo: number; projectedKobo: number };
+  | { outcome: 'needs_approval'; limitMinor: number; projectedMinor: number }
+  | { outcome: 'blocked'; limitMinor: number; projectedMinor: number };
 
 /**
  * DEBT-02. A null limit means unlimited. Going over is either blocked (hard) or allowed
  * with a manager's PIN (soft, the default per Decision Q4).
  */
 export function decideCredit(
-  outstandingKobo: number,
-  newCreditKobo: number,
-  limitKobo: number | null,
+  outstandingMinor: number,
+  newCreditMinor: number,
+  limitMinor: number | null,
   mode: 'soft' | 'hard',
 ): CreditDecision {
-  if (newCreditKobo === 0 || limitKobo === null) return { outcome: 'ok' };
-  const projectedKobo = outstandingKobo + newCreditKobo;
-  if (projectedKobo <= limitKobo) return { outcome: 'ok' };
+  if (newCreditMinor === 0 || limitMinor === null) return { outcome: 'ok' };
+  const projectedMinor = outstandingMinor + newCreditMinor;
+  if (projectedMinor <= limitMinor) return { outcome: 'ok' };
   return mode === 'hard'
-    ? { outcome: 'blocked', limitKobo, projectedKobo }
-    : { outcome: 'needs_approval', limitKobo, projectedKobo };
+    ? { outcome: 'blocked', limitMinor, projectedMinor }
+    : { outcome: 'needs_approval', limitMinor, projectedMinor };
 }
