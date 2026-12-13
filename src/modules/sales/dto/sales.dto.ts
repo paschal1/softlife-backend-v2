@@ -29,6 +29,14 @@ export class SaleItemInputDto {
   @IsUUID()
   productId!: string;
 
+  /** Selling a pack size (strip, pack, carton) instead of the base unit. Quantity is then in packs. */
+  @IsOptional() @IsUUID()
+  unitId?: string;
+
+  /** Pharmacist's choice of batch (e.g. the customer brought one back); otherwise first-to-expire. */
+  @IsOptional() @IsUUID()
+  batchId?: string;
+
   @IsInt() @Min(1) @Max(1_000_000)
   quantity!: number;
 
@@ -244,6 +252,26 @@ export class SaleDeliveryDto {
   confirmationCode!: string | null;
 }
 
+export class SaleTaxDto {
+  taxId!: string;
+  name!: string;
+
+  @ApiProperty({ enum: ['percent', 'fixed'] })
+  rateType!: 'percent' | 'fixed';
+
+  @ApiProperty({ type: Number, nullable: true })
+  rateBps!: number | null;
+
+  @ApiProperty({ type: Number, nullable: true })
+  amountMinor!: number | null;
+
+  @ApiProperty({ enum: ['inclusive', 'exclusive'] })
+  application!: 'inclusive' | 'exclusive';
+
+  taxableMinor!: number;
+  taxMinor!: number;
+}
+
 export class SaleSummaryDto {
   id!: string;
   /** Sequential per business: the receipt number. */
@@ -281,6 +309,28 @@ export class SaleDto extends SaleSummaryDto {
   discountMinor!: number;
   /** Everything except credit. */
   paidMinor!: number;
+
+  /** Cost of goods sold. Only for roles that may see costs; null otherwise or for older sales. */
+  @ApiProperty({ type: Number, nullable: true })
+  costMinor!: number | null;
+
+  /** Sales excluding tax, minus cost. Same visibility as costMinor. */
+  @ApiProperty({ type: Number, nullable: true })
+  profitMinor!: number | null;
+
+  /** Tax added at checkout (part of totalMinor). */
+  taxMinor!: number;
+
+  /** Tax already inside the prices (not added; shown on receipts). */
+  taxIncludedMinor!: number;
+
+  /** Exactly what was charged, per tax, as it was at the time of sale. */
+  @ApiProperty({ type: [SaleTaxDto] })
+  taxes!: SaleTaxDto[];
+
+  /** When the credit portion is due (YYYY-MM-DD), if any. */
+  @ApiProperty({ type: String, nullable: true })
+  creditDueDate!: string | null;
   changeMinor!: number;
 
   @ApiProperty({ type: [SaleItemDto] })

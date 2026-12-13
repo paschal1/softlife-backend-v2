@@ -1,8 +1,9 @@
+import { RequiresModule } from '../../auth/decorators/requires-module.decorator';
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
 import { CreateCustomerDto, CustomerDto, CustomerPageDto, ListCustomersQueryDto, UpdateCustomerDto } from './dto/customers.dto';
 import {
   AdjustWalletDto,
@@ -16,6 +17,7 @@ import { WalletService } from './wallet.service';
 
 @ApiTags('Customers')
 @ApiBearerAuth()
+@RequiresModule('customers')
 @Controller('customers')
 export class CustomersController {
   constructor(private readonly customers: CustomersService) {}
@@ -55,6 +57,7 @@ export class CustomersController {
 
 @ApiTags('Customer wallets')
 @ApiBearerAuth()
+@RequiresModule('customers')
 @Controller('customers/:customerId/wallet')
 export class WalletController {
   constructor(private readonly wallet: WalletService) {}
@@ -84,7 +87,7 @@ export class WalletController {
   }
 
   @Post('adjustments')
-  @Roles('owner')
+  @RequirePermission('wallets.adjust')
   @ApiOperation({ summary: 'Correct a wallet balance', description: 'Owner only, reason required, cannot go below zero. Fully audited.' })
   @ApiCreatedResponse({ type: WalletOperationResultDto })
   adjust(

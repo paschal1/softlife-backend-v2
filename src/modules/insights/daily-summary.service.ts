@@ -20,6 +20,10 @@ export class DailySummaryService {
           sql<number>`count(*) filter (where status = 'completed')`.as('count'),
           sql<number>`coalesce(sum(total_kobo) filter (where status = 'completed'), 0)::bigint`.as('total'),
           sql<number>`count(*) filter (where status = 'voided')`.as('voided'),
+          sql<number>`coalesce(sum(tax_kobo + tax_included_kobo) filter (where status = 'completed'), 0)::bigint`.as('tax'),
+          // Profit counts only sales that carry a cost (those made since costing began).
+          sql<number | null>`sum(cost_kobo) filter (where status = 'completed' and cost_kobo is not null)`.as('cost'),
+          sql<number | null>`sum(subtotal_kobo - discount_kobo - tax_included_kobo - cost_kobo) filter (where status = 'completed' and cost_kobo is not null)`.as('profit'),
         ])
         .where('occurred_at', '>=', start)
         .where('occurred_at', '<', end)
@@ -129,6 +133,9 @@ export class DailySummaryService {
         count: Number(sales.count),
         totalMinor: Number(sales.total),
         voidedCount: Number(sales.voided),
+        taxMinor: Number(sales.tax),
+        costMinor: sales.cost === null ? null : Number(sales.cost),
+        grossProfitMinor: sales.profit === null ? null : Number(sales.profit),
         byMethod: Object.fromEntries(methods.map((m) => [m.method, Number(m.total)])),
       },
       topProducts: top.map((t) => ({ productId: t.product_id, name: t.name, quantity: Number(t.quantity), revenueMinor: Number(t.revenue) })),
@@ -144,7 +151,7 @@ export class DailySummaryService {
         over90DaysMinor: Number(debt.over90),
       },
       wallets: { toppedUpMinor: Number(walletTopUps.total) },
-      stock: { lowCount: low.length, lowItems: low.slice(0, 10).map((l) => ({ name: l.name, quantity: l.quantity })) },
+      stock: { lowCount: low.length, lowItems: low.slice(0, 10).map((l) => ({ name: l.name, quantity: l.quantity })), ...(await this.expiry(trx, date, locationId)) },
       deliveries: {
         delivered: Number(deliveries.delivered),
         pending: Number(deliveries.pending),
@@ -152,5 +159,20 @@ export class DailySummaryService {
         cashWithDriversMinor: Number(driverCash.total),
       },
     };
+  }
+
+  /** Batches holding available stock that are expired, or inside their warning window, on `date`. */
+  private async expiry(trx: Transaction<DB>, date: string, locationId?: string): Promise<{ expiringBatches: number; expiredBatches: number }> {
+    const r = await sql<{ expiring: number; expired: number }>`
+      select
+        count(*) filter (where l.expiry_date < ${date}::date)::int as expired,
+        count(*) filter (where l.expiry_date >= ${date}::date
+                           and l.expiry_date <= ${date}::date + coalesce(p.expiry_warning_days, o.default_expiry_warning_days))::int as expiring
+      from stock_lots l
+      join products p on p.id = l.product_id
+      join organizations o on o.id = l.organization_id
+      join stock_lot_levels v on v.lot_id = l.id and v.condition = 'available' and v.quantity > 0
+      where l.expiry_date is not null ${locationId ? sql`and l.location_id = ${locationId}` : sql``}`.execute(trx);
+    return { expiringBatches: Number(r.rows[0]?.expiring ?? 0), expiredBatches: Number(r.rows[0]?.expired ?? 0) };
   }
 }

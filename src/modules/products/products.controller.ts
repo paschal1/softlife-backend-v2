@@ -2,8 +2,16 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from 
 import { ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
-import { CreateProductDto, ListProductsQueryDto, ProductDetailDto, ProductPageDto, UpdateProductDto } from './dto/products.dto';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import {
+  CreateProductDto,
+  ListProductsQueryDto,
+  PackSizeInputDto,
+  ProductDetailDto,
+  ProductPageDto,
+  UpdatePackSizeDto,
+  UpdateProductDto,
+} from './dto/products.dto';
 import { ProductsService } from './products.service';
 
 @ApiTags('Products')
@@ -37,7 +45,7 @@ export class ProductsController {
   }
 
   @Post()
-  @Roles('owner', 'manager')
+  @RequirePermission('products.manage')
   @ApiOperation({ summary: 'Add a product', description: 'Optionally with opening stock per branch. Retry-safe with id.' })
   @ApiCreatedResponse({ type: ProductDetailDto })
   @ApiConflictResponse({ description: 'Name, SKU or barcode already used' })
@@ -46,7 +54,7 @@ export class ProductsController {
   }
 
   @Patch(':id')
-  @Roles('owner', 'manager')
+  @RequirePermission('products.manage')
   @ApiOperation({
     summary: 'Edit a product or change its price',
     description: 'Send only changed fields. Every change, prices especially, is recorded in the audit log with before and after values. Use isActive: false to retire a product.',
@@ -54,5 +62,26 @@ export class ProductsController {
   @ApiOkResponse({ type: ProductDetailDto })
   update(@CurrentUser() auth: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateProductDto): Promise<ProductDetailDto> {
     return this.products.update(auth, id, dto);
+  }
+
+  @Post(':id/pack-sizes')
+  @RequirePermission('products.manage')
+  @ApiOperation({ summary: 'Add a pack size', description: 'e.g. strip = 10 tablets, carton = 20 packs; with its own barcode and price if sold that way.' })
+  @ApiCreatedResponse({ type: ProductDetailDto })
+  addPackSize(@CurrentUser() auth: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PackSizeInputDto): Promise<ProductDetailDto> {
+    return this.products.addPackSize(auth, id, dto);
+  }
+
+  @Patch(':id/pack-sizes/:unitId')
+  @RequirePermission('products.manage')
+  @ApiOperation({ summary: 'Change or deactivate a pack size', description: 'The number in a pack is fixed once created: add a new size and deactivate this one.' })
+  @ApiOkResponse({ type: ProductDetailDto })
+  updatePackSize(
+    @CurrentUser() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('unitId', ParseUUIDPipe) unitId: string,
+    @Body() dto: UpdatePackSizeDto,
+  ): Promise<ProductDetailDto> {
+    return this.products.updatePackSize(auth, id, unitId, dto);
   }
 }

@@ -12,13 +12,20 @@ import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { formatMoney } from '../../common/money';
 import { decodeCursor, encodeCursor } from '../../common/pagination';
-import { isSupervisor } from '../../common/roles';
 import type { DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
 import { WalletLedger } from '../customers/wallet-ledger.service';
 import { DeliveryQueue } from '../deliveries/delivery-queue.service';
+import { OrgPolicies } from '../settings/org-policies.service';
+import { splitCost } from '../inventory/lots';
+import { activeTaxDefs } from '../settings/taxes.service';
+import { computeTaxes } from '../settings/taxes';
+import { addDays, localParts } from '../../jobs/local-time';
+import { PermissionsCache } from '../../auth/permissions-cache.service';
+import { approvalRequired, ApprovalPolicy } from '../approvals/approval-policy.service';
+import { canApprove, needsApproval, type ApprovalAction } from '../approvals/approval-rules';
 import { StockLedger } from '../inventory/stock-ledger.service';
 import { RegisterSessionsService } from '../registers/register-sessions.service';
 import type { CreateSaleDto, ListSalesQueryDto, ManualRefundDto, SaleDto, SalePageDto, VoidSaleDto, VoidSaleResultDto } from './dto/sales.dto';
@@ -42,6 +49,8 @@ export interface OfflineSaleOptions {
   /** Manager who approved at the till (PIN checked locally). Honoured only if they are an owner/manager. */
   approvedById: string | null;
   flags: string[];
+  /** Tax the till actually charged, per tax. Honoured (and flagged if it differs from the settings). */
+  taxLines?: { taxId: string; taxMinor: number }[];
 }
 
 export interface SaleCreateOptions {
@@ -60,6 +69,9 @@ export class SalesService {
     private readonly managerApproval: ManagerApproval,
     private readonly events: EventPublisher,
     private readonly deliveries: DeliveryQueue,
+    private readonly policies: OrgPolicies,
+    private readonly access: PermissionsCache,
+    private readonly approvals: ApprovalPolicy,
   ) {}
 
   async create(auth: AuthContext, dto: CreateSaleDto, options: SaleCreateOptions = {}): Promise<SaleDto> {
@@ -75,9 +87,6 @@ export class SalesService {
     }
     const occurredAt = resolveOccurredAt(dto.occurredAt, offline ? MAX_OFFLINE_BACKDATE_MS : MAX_BACKDATE_MS);
 
-    // Verified in its own committed transaction so wrong PINs count toward the lockout.
-    // (Offline sales carry a manager claim instead; see below.)
-    const approverId = !offline && dto.managerApproval ? await this.managerApproval.verify(auth, dto.managerApproval) : null;
 
     try {
       return await this.tenantDb.transaction(async (trx) => {
@@ -89,7 +98,7 @@ export class SalesService {
 
         const org = await trx
           .selectFrom('organizations')
-          .select(['enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo', 'currency'])
+          .select(['enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo', 'currency', 'timezone', 'default_credit_terms_days'])
           .executeTakeFirstOrThrow();
         if (!org.enabled_order_types.includes(dto.orderType)) {
           throw new BadRequestException(`${dto.orderType} orders are not enabled for this business`);
@@ -108,6 +117,25 @@ export class SalesService {
           );
         }
 
+        // ── Business settings (Organization Settings) ─────────────────────────
+        // Online, a sale that breaks a setting is refused. Offline, it already happened:
+        // it is recorded and flagged for the owner instead.
+        const policy = await this.policies.get(auth.organizationId);
+        const breaks = (message: string, flag: string) => {
+          if (offline) {
+            if (!offline.flags.includes(flag)) offline.flags.push(flag);
+          } else {
+            throw new BadRequestException(message);
+          }
+        };
+        for (const p of dto.payments) {
+          if (!policy.paymentMethods.has(p.method)) breaks(`${p.method.replace(/_/g, ' ')} payments are switched off for this business`, 'payment_method_disabled');
+        }
+        if (dto.payments.some((p) => p.method === 'wallet') && !policy.modules.has('customers')) breaks('Customer wallets are switched off', 'module_disabled');
+        if ((dto.orderType === 'credit' || dto.payments.some((p) => p.method === 'credit')) && !policy.modules.has('credit')) breaks('Credit is switched off', 'module_disabled');
+        if (needsFulfilment && !policy.modules.has('deliveries')) breaks('Deliveries and pre-orders are switched off', 'module_disabled');
+        if (policy.required.customerOnEverySale && !dto.customerId) breaks('This business requires a customer on every sale', 'missing_customer');
+
         // ── Customer ──────────────────────────────────────────────────────────
         const usesCustomerMoney = dto.payments.some((p) => p.method === 'wallet' || p.method === 'credit');
         if ((dto.orderType === 'credit' || usesCustomerMoney) && !dto.customerId) {
@@ -116,7 +144,7 @@ export class SalesService {
         const customer = dto.customerId
           ? await trx
               .selectFrom('customers')
-              .select(['id', 'name', 'is_active', 'credit_limit_kobo'])
+              .select(['id', 'name', 'is_active', 'credit_limit_kobo', 'credit_terms_days'])
               .where('id', '=', dto.customerId)
               .forUpdate() // serializes credit checks for this customer across tills
               .executeTakeFirst()
@@ -139,19 +167,40 @@ export class SalesService {
         const productIds = [...new Set(dto.items.map((i) => i.productId))];
         const productRows = await trx
           .selectFrom('products')
-          .select(['id', 'name', 'unit', 'selling_price_kobo', 'wholesale_price_kobo', 'tracks_stock', 'is_active'])
+          .select(['id', 'name', 'unit', 'category', 'selling_price_kobo', 'wholesale_price_kobo', 'cost_price_kobo', 'average_cost', 'tracks_stock', 'is_active', 'is_sellable'])
           .where('id', 'in', productIds)
           .execute();
         const inactive = productRows.find((p) => !p.is_active);
         if (inactive) throw new BadRequestException(`${inactive.name} is no longer sold`);
+        const notForSale = productRows.find((p) => !p.is_sellable);
+        if (notForSale && !offline) throw new BadRequestException(`${notForSale.name} isn't sold at the till`);
+
+        // Base units, plus any pack sizes being sold ("product:unit" keys).
         const catalog = new Map<string, PricedProduct>(
           productRows.map((p) => [
             p.id,
             { id: p.id, name: p.name, unit: p.unit, sellingPriceMinor: p.selling_price_kobo, wholesalePriceMinor: p.wholesale_price_kobo },
           ]),
         );
+        const unitIds = [...new Set(dto.items.map((i) => i.unitId).filter((u): u is string => !!u))];
+        const packs = unitIds.length
+          ? await trx.selectFrom('product_units').selectAll().where('id', 'in', unitIds).where('is_active', '=', true).execute()
+          : [];
+        const factorOf = new Map<string, number>();
+        for (const u of packs) {
+          if (u.selling_price_kobo === null) continue; // not sold in this size
+          catalog.set(`${u.product_id}:${u.id}`, {
+            id: u.product_id,
+            name: productRows.find((p) => p.id === u.product_id)?.name ?? '',
+            unit: u.name,
+            sellingPriceMinor: u.selling_price_kobo,
+            wholesalePriceMinor: u.wholesale_price_kobo,
+          });
+          factorOf.set(u.id, u.factor);
+        }
         const lines = dto.items.map((i) => ({
           productId: i.productId,
+          unitKey: i.unitId ? `${i.productId}:${i.unitId}` : undefined,
           quantity: i.quantity,
           discountMinor: i.discountMinor,
           unitPriceMinor: offline ? (i as { unitPriceMinor?: number }).unitPriceMinor : undefined,
@@ -161,6 +210,32 @@ export class SalesService {
           .filter((l) => l.unitPriceMinor !== l.catalogPriceMinor)
           .map((l) => ({ productId: l.productId, chargedMinor: l.unitPriceMinor, catalogMinor: l.catalogPriceMinor }));
         if (offline && priceMismatches.length > 0) offline.flags.push('price_differs_from_catalogue');
+
+        // ── Tax (Settings > Taxes), on each line after its discount ────────────
+        const categoryOf = new Map(productRows.map((p) => [p.id, p.category]));
+        const taxDefs = await activeTaxDefs(trx);
+        let taxes = computeTaxes(
+          priced.lines.map((l) => ({ productId: l.productId, category: categoryOf.get(l.productId) ?? null, quantity: l.quantity, netMinor: l.lineTotalMinor })),
+          taxDefs,
+        );
+        if (offline?.taxLines) {
+          // The till already charged these: honour them, flag if they differ from the settings.
+          const known = new Map(taxDefs.map((t) => [t.id, t]));
+          const charged = offline.taxLines.filter((t) => known.has(t.taxId) && t.taxMinor >= 0);
+          const lines = charged.map((c) => {
+            const def = known.get(c.taxId)!;
+            const computed = taxes.lines.find((l) => l.taxId === c.taxId);
+            return { ...(computed ?? { taxId: def.id, name: def.name, rateType: def.rateType, rateBps: def.rateBps, amountMinor: def.amountMinor, application: def.application, taxableMinor: 0 }), taxMinor: c.taxMinor };
+          });
+          const differs = charged.length !== offline.taxLines.length || JSON.stringify(lines.map((l) => [l.taxId, l.taxMinor]).sort()) !== JSON.stringify(taxes.lines.map((l) => [l.taxId, l.taxMinor]).sort());
+          if (differs) offline.flags.push('tax_differs_from_settings');
+          taxes = {
+            lines,
+            addedMinor: lines.filter((l) => l.application === 'exclusive').reduce((s, l) => s + l.taxMinor, 0),
+            includedMinor: lines.filter((l) => l.application === 'inclusive').reduce((s, l) => s + l.taxMinor, 0),
+          };
+        }
+        const totalMinor = priced.totalMinor + taxes.addedMinor;
 
         // Offline: the wallet may have been spent on another till meanwhile. Charge what is
         // there and move the rest to the customer's debt rather than undoing a finished sale.
@@ -179,13 +254,25 @@ export class SalesService {
             offline.flags.push('wallet_shortfall_moved_to_credit');
           }
         }
-        const plan = planPayments(priced.totalMinor, payments, org.currency);
+        const plan = planPayments(totalMinor, payments, org.currency);
 
-        // ── Approvals: discounts and soft credit-limit overrides ───────────────
-        const approvalReasons: string[] = [];
+        // ── Approvals (Settings > Approval rules) ─────────────────────────────
+        const approvalReasons: ApprovalAction[] = [];
         let creditDetail: { limitMinor: number; projectedMinor: number } | null = null;
 
-        if (priced.discountMinor > 0 && !isSupervisor(auth.role)) approvalReasons.push('discount');
+        if (priced.discountMinor > 0 && policy.required.noteOnDiscount && !dto.note?.trim()) {
+          breaks('Add a note saying why this discount was given', 'discount_without_note');
+        }
+        const discountPercent = priced.subtotalMinor > 0 ? (priced.discountMinor / priced.subtotalMinor) * 100 : 0;
+        if (priced.discountMinor > 0 && needsApproval(auth.permissions, 'discount', policy.approvalRules, { percent: discountPercent })) {
+          approvalReasons.push('discount');
+        }
+        const costOf = new Map(productRows.map((p) => [p.id, p.cost_price_kobo]));
+        const belowCost = priced.lines.some((l) => {
+          const cost = costOf.get(l.productId) ?? 0;
+          return cost > 0 && l.lineTotalMinor < cost * l.quantity;
+        });
+        if (belowCost && needsApproval(auth.permissions, 'below_cost', policy.approvalRules)) approvalReasons.push('below_cost');
 
         if (plan.creditMinor > 0 && customer) {
           const outstanding = await this.outstandingDebt(trx, customer.id);
@@ -213,38 +300,70 @@ export class SalesService {
           }
           if (decision.outcome === 'needs_approval') {
             creditDetail = { limitMinor: decision.limitMinor, projectedMinor: decision.projectedMinor };
-            if (!isSupervisor(auth.role)) approvalReasons.push('credit_limit');
+            if (needsApproval(auth.permissions, 'credit_over_limit', policy.approvalRules)) approvalReasons.push('credit_over_limit');
           }
         }
 
-        // Offline: the manager approved at the till. Honour the claim only if they really are one.
+        // Offline: the approval was given at the till. Honour it only if that person may approve all of it.
         let offlineApprover: string | null = null;
-        if (offline?.approvedById) {
-          const claimed = await trx.selectFrom('users').select('role').where('id', '=', offline.approvedById).executeTakeFirst();
-          if (claimed && isSupervisor(claimed.role)) offlineApprover = offline.approvedById;
+        if (offline?.approvedById && approvalReasons.length > 0) {
+          const claimed = await this.access.forUser(auth.organizationId, offline.approvedById);
+          if (claimed?.isActive && approvalReasons.every((r) => canApprove(claimed.permissions, r))) offlineApprover = offline.approvedById;
         }
         if (offline && !offlineApprover) {
           for (const reason of approvalReasons) offline.flags.push(`unapproved_${reason}`);
         }
 
-        if (!offline && approvalReasons.length > 0 && !approverId) {
-          throw new HttpException(
-            {
-              statusCode: HttpStatus.CONFLICT,
-              error: 'MANAGER_APPROVAL_REQUIRED',
-              message: 'A manager must approve this sale. Ask them to enter their PIN, then resubmit with managerApproval.',
-              reasons: approvalReasons,
-              ...(creditDetail ?? {}),
-            },
-            HttpStatus.CONFLICT,
-          );
+        // Online: verified now, in its own committed transaction, so wrong PINs count toward the lockout.
+        let approverId: string | null = null;
+        if (!offline && approvalReasons.length > 0) {
+          if (!dto.managerApproval) throw approvalRequired(approvalReasons, creditDetail ?? {});
+          approverId = (await this.managerApproval.verify(auth, dto.managerApproval, approvalReasons)).approverId;
         }
         const approvedBy =
           approvalReasons.length > 0 ? (offline ? offlineApprover : approverId) : creditDetail ? auth.userId : null;
-        const recordedReasons = approvalReasons.length > 0 ? approvalReasons : creditDetail ? ['credit_limit'] : [];
+        const recordedReasons: string[] = approvalReasons.length > 0 ? approvalReasons : creditDetail ? ['credit_over_limit'] : [];
 
         // ── Record the sale ───────────────────────────────────────────────────
         const number = await this.nextNumber(trx, auth.organizationId, 'sale');
+        // POS-04: stock leaves the shelf in the same transaction as the sale, from the lots
+        // the costing rules pick (first-to-expire for batch-tracked items).
+        const productById = new Map(productRows.map((p) => [p.id, p]));
+        const baseQty = (l: (typeof priced.lines)[number]) => l.quantity * (factorOf.get(dto.items[l.lineNo - 1]!.unitId ?? '') ?? 1);
+        const lineCost = new Map<number, number>();
+        const stockLines = priced.lines.filter((l) => productById.get(l.productId)!.tracks_stock);
+        if (stockLines.length > 0) {
+          const results = await this.stock.record(
+            trx,
+            stockLines.map((l) => ({
+              productId: l.productId,
+              locationId: session.location_id,
+              type: 'sale' as const,
+              quantityDelta: -baseQty(l),
+              lotId: dto.items[l.lineNo - 1]!.batchId ?? null,
+              referenceType: 'sale',
+              referenceId: saleId,
+            })),
+            { organizationId: auth.organizationId, actorId: auth.userId, batchId: saleId, allowNegative: true, acceptExpired: !!offline },
+          );
+          if (offline && results.some((r) => r.usedExpired)) offline.flags.push('sold_expired_stock');
+          // Lines of the same product share its cost in proportion to quantity.
+          const costByProduct = new Map<string, number>();
+          for (const r of results) costByProduct.set(r.productId, (costByProduct.get(r.productId) ?? 0) + r.costMinor);
+          for (const [productId, total] of costByProduct) {
+            const group = stockLines.filter((l) => l.productId === productId);
+            splitCost(total, group.map(baseQty)).forEach((c, k) => lineCost.set(group[k]!.lineNo, c));
+          }
+        }
+        // Items without stock (services) cost what the item says, if anything.
+        for (const l of priced.lines) {
+          if (lineCost.has(l.lineNo)) continue;
+          const p = productById.get(l.productId)!;
+          lineCost.set(l.lineNo, Math.round((Number(p.average_cost) || p.cost_price_kobo) * baseQty(l)));
+        }
+
+        const saleCost = [...lineCost.values()].reduce((a, b) => a + b, 0);
+
         await trx
           .insertInto('sales')
           .values({
@@ -259,7 +378,10 @@ export class SalesService {
             order_type: dto.orderType,
             subtotal_kobo: priced.subtotalMinor,
             discount_kobo: priced.discountMinor,
-            total_kobo: priced.totalMinor,
+            total_kobo: totalMinor,
+            tax_kobo: taxes.addedMinor,
+            tax_included_kobo: taxes.includedMinor,
+            cost_kobo: saleCost,
             paid_kobo: plan.paidMinor,
             credit_kobo: plan.creditMinor,
             change_kobo: plan.changeMinor,
@@ -290,34 +412,41 @@ export class SalesService {
               unit_price_kobo: l.unitPriceMinor,
               discount_kobo: l.discountMinor,
               line_total_kobo: l.lineTotalMinor,
+              product_unit_id: dto.items[l.lineNo - 1]!.unitId ?? null,
+              unit_factor: factorOf.get(dto.items[l.lineNo - 1]!.unitId ?? '') ?? 1,
+              cost_kobo: lineCost.get(l.lineNo) ?? 0,
             })),
           )
           .execute();
-
-        // POS-04: stock leaves the shelf in the same transaction as the sale.
-        const tracked = new Set(productRows.filter((p) => p.tracks_stock).map((p) => p.id));
-        const stockLines = priced.lines.filter((l) => tracked.has(l.productId));
-        if (stockLines.length > 0) {
-          await this.stock.record(
-            trx,
-            stockLines.map((l) => ({
-              productId: l.productId,
-              locationId: session.location_id,
-              type: 'sale' as const,
-              quantityDelta: -l.quantity,
-              referenceType: 'sale',
-              referenceId: saleId,
-            })),
-            { organizationId: auth.organizationId, actorId: auth.userId, batchId: saleId, allowNegative: true },
-          );
+        if (taxes.lines.length > 0) {
+          await trx
+            .insertInto('sale_taxes')
+            .values(
+              taxes.lines.map((t) => ({
+                id: uuidv7(),
+                organization_id: auth.organizationId,
+                sale_id: saleId,
+                tax_id: t.taxId,
+                name: t.name,
+                rate_type: t.rateType,
+                rate_bps: t.rateBps,
+                amount_kobo: t.amountMinor,
+                application: t.application,
+                taxable_kobo: t.taxableMinor,
+                tax_kobo: t.taxMinor,
+              })),
+            )
+            .execute();
         }
 
-        // DEBT-01: the credit portion becomes a debt on the customer's account.
+        // DEBT-01: the credit portion becomes a debt on the customer's account, due per their terms.
         const debtId = plan.creditMinor > 0 ? uuidv7() : null;
+        const termsDays = customer?.credit_terms_days ?? org.default_credit_terms_days;
+        const dueDate = debtId && termsDays !== null ? addDays(localParts(occurredAt, org.timezone).date, termsDays) : null;
         if (debtId && customer) {
           await trx
             .insertInto('debt_records')
-            .values({ id: debtId, organization_id: auth.organizationId, customer_id: customer.id, sale_id: saleId, amount_kobo: plan.creditMinor })
+            .values({ id: debtId, organization_id: auth.organizationId, customer_id: customer.id, sale_id: saleId, amount_kobo: plan.creditMinor, due_date: dueDate })
             .execute();
         }
 
@@ -401,7 +530,9 @@ export class SalesService {
             registerSessionId: session.id,
             subtotalMinor: priced.subtotalMinor,
             discountMinor: priced.discountMinor,
-            totalMinor: priced.totalMinor,
+            totalMinor,
+            taxMinor: taxes.addedMinor,
+            taxIncludedMinor: taxes.includedMinor,
             creditMinor: plan.creditMinor,
             items: priced.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitPriceMinor: l.unitPriceMinor, lineTotalMinor: l.lineTotalMinor })),
             payments: payments.map((p) => ({ method: p.method, amountMinor: p.amountMinor })),
@@ -429,7 +560,7 @@ export class SalesService {
             type: EventTypes.DebtCreated,
             aggregateType: 'customer',
             aggregateId: customer.id,
-            payload: { debtRecordId: debtId, saleId, amountMinor: plan.creditMinor },
+            payload: { debtRecordId: debtId, saleId, amountMinor: plan.creditMinor, dueDate },
           });
         }
         if (walletTxnId && customer) {
@@ -469,18 +600,8 @@ export class SalesService {
    * debt has already been partly repaid can't be voided (the repayment would be orphaned).
    */
   async void(auth: AuthContext, saleId: string, dto: VoidSaleDto): Promise<VoidSaleResultDto> {
-    const approverId = dto.managerApproval ? await this.managerApproval.verify(auth, dto.managerApproval) : null;
-    if (!isSupervisor(auth.role) && !approverId) {
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.CONFLICT,
-          error: 'MANAGER_APPROVAL_REQUIRED',
-          message: 'A manager must approve voiding a sale. Ask them to enter their PIN, then resubmit with managerApproval.',
-          reasons: ['void'],
-        },
-        HttpStatus.CONFLICT,
-      );
-    }
+    // Voids always need someone who holds sales.void and approvals.give, unless that's the caller.
+    const approverId = await this.approvals.require(auth, 'void_sale', dto.managerApproval);
     const reason = dto.reason.trim();
 
     return this.tenantDb.transaction(async (trx) => {
@@ -533,22 +654,24 @@ export class SalesService {
         });
       }
 
-      // Stock back on the shelf, at the branch it was sold from.
-      const items = await trx
-        .selectFrom('sale_items as i')
-        .innerJoin('products as p', 'p.id', 'i.product_id')
-        .select(['i.product_id', 'i.quantity', 'p.tracks_stock'])
-        .where('i.sale_id', '=', saleId)
+      // Stock back on the shelf, into the very lots the sale took from, at the cost it left at.
+      const sold = await trx
+        .selectFrom('stock_movements')
+        .select(['product_id', 'location_id', 'lot_id', 'quantity_delta', 'cost_kobo'])
+        .where('reference_type', '=', 'sale')
+        .where('reference_id', '=', saleId)
+        .where('type', '=', 'sale')
         .execute();
-      const tracked = items.filter((i) => i.tracks_stock);
-      if (tracked.length > 0) {
+      if (sold.length > 0) {
         await this.stock.record(
           trx,
-          tracked.map((i) => ({
-            productId: i.product_id,
-            locationId: sale.location_id,
+          sold.map((m) => ({
+            productId: m.product_id,
+            locationId: m.location_id,
             type: 'sale_reversal' as const,
-            quantityDelta: i.quantity,
+            quantityDelta: -m.quantity_delta,
+            lotId: m.lot_id,
+            unitCostMinor: m.cost_kobo !== null ? m.cost_kobo / -m.quantity_delta : null,
             referenceType: 'sale_void',
             referenceId: saleId,
           })),
@@ -569,7 +692,7 @@ export class SalesService {
         cashRefundMinor: cashMinor,
         walletRefundMinor: walletMinor,
         debtVoidedMinor: debt?.amount_kobo ?? 0,
-        stockLinesRestored: tracked.length,
+        stockLinesRestored: new Set(sold.map((m) => m.product_id)).size,
       };
 
       await this.events.record(trx, {
@@ -613,7 +736,7 @@ export class SalesService {
   async list(auth: AuthContext, query: ListSalesQueryDto): Promise<SalePageDto> {
     const limit = query.limit ?? 50;
     const cursor = query.cursor ? decodeCursor(query.cursor, 2) : null;
-    const ownOnly = !isSupervisor(auth.role);
+    const ownOnly = !auth.permissions.has('sales.view_all');
 
     const rows = await this.tenantDb.transaction((trx) =>
       trx
@@ -681,6 +804,7 @@ export class SalesService {
       .innerJoin('registers as r', 'r.id', 's.register_id')
       .leftJoin('customers as c', 'c.id', 's.customer_id')
       .leftJoin('deliveries as dl', 'dl.sale_id', 's.id')
+      .leftJoin('debt_records as debt', 'debt.sale_id', 's.id')
       .leftJoin('users as driver', 'driver.id', 'dl.driver_id')
       .leftJoin('users as approver', 'approver.id', 's.approved_by')
       .selectAll('s')
@@ -698,15 +822,17 @@ export class SalesService {
         'dl.scheduled_date as dl_date',
         'dl.driver_id as dl_driver_id',
         'dl.confirmation_code as dl_code',
+        'debt.due_date as credit_due_date',
         'approver.full_name as approver_name',
       ])
       .where('s.id', '=', id)
       .executeTakeFirst();
-    if (!s || (viewer && !isSupervisor(viewer.role) && s.cashier_id !== viewer.userId)) throw new NotFoundException('Sale not found');
+    if (!s || (viewer && !viewer.permissions.has('sales.view_all') && s.cashier_id !== viewer.userId)) throw new NotFoundException('Sale not found');
 
-    const [items, payments] = await Promise.all([
+    const [items, payments, saleTaxes] = await Promise.all([
       trx.selectFrom('sale_items').selectAll().where('sale_id', '=', id).orderBy('line_no').execute(),
       trx.selectFrom('sale_payments').selectAll().where('sale_id', '=', id).orderBy('id').execute(),
+      trx.selectFrom('sale_taxes').selectAll().where('sale_id', '=', id).orderBy('name').execute(),
     ]);
 
     return {
@@ -729,6 +855,25 @@ export class SalesService {
       subtotalMinor: s.subtotal_kobo,
       discountMinor: s.discount_kobo,
       paidMinor: s.paid_kobo,
+      // Cost and profit only for roles allowed to see them (null for sales made before costing existed).
+      costMinor: viewer?.permissions.has('costs.view') ? s.cost_kobo : null,
+      profitMinor:
+        viewer?.permissions.has('costs.view') && s.cost_kobo !== null
+          ? s.subtotal_kobo - s.discount_kobo - s.tax_included_kobo - s.cost_kobo
+          : null,
+      taxMinor: s.tax_kobo,
+      taxIncludedMinor: s.tax_included_kobo,
+      taxes: saleTaxes.map((t) => ({
+        taxId: t.tax_id,
+        name: t.name,
+        rateType: t.rate_type,
+        rateBps: t.rate_bps,
+        amountMinor: t.amount_kobo,
+        application: t.application,
+        taxableMinor: t.taxable_kobo,
+        taxMinor: t.tax_kobo,
+      })),
+      creditDueDate: s.credit_due_date,
       changeMinor: s.change_kobo,
       items: items.map((i) => ({
         lineNo: i.line_no,
@@ -752,7 +897,8 @@ export class SalesService {
               driverId: s.dl_driver_id,
               driverName: s.driver_name,
               codMinor: s.cod_kobo,
-              confirmationCode: viewer?.role === 'driver' ? null : s.dl_code,
+              // Hidden from drivers: the customer gives it to them at the door.
+              confirmationCode: viewer && viewer.permissions.has('deliveries.drive') && !viewer.permissions.has('deliveries.dispatch') ? null : s.dl_code,
             }
           : null,
       note: s.note,

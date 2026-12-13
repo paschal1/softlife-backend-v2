@@ -4,7 +4,13 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { AuthContext } from '../../auth/auth.types';
 import { isUuid } from '../../common/ids/uuidv7';
 import type { Env } from '../../config/env';
+import type { Transaction } from 'kysely';
+import type { DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
+import { StorageService } from '../../storage/storage.service';
+import { receiptSettings } from '../settings/policies';
+import { taxLabel } from '../settings/taxes';
+import { formatMoney } from '../../common/money';
 import { SalesService } from '../sales/sales.service';
 import { ReceiptData, renderHtml, renderText } from './receipt-format';
 
@@ -21,6 +27,7 @@ export class ReceiptsService {
     private readonly tenantDb: TenantDatabase,
     private readonly sales: SalesService,
     private readonly config: ConfigService<Env, true>,
+    private readonly storage: StorageService,
   ) {}
 
   async render(viewer: AuthContext, saleId: string, format: 'html' | 'text', width: 32 | 48): Promise<string> {
@@ -45,7 +52,10 @@ export class ReceiptsService {
   private async load(organizationId: string, viewer: AuthContext | null, saleId: string): Promise<ReceiptData> {
     return this.tenantDb.forOrganization(organizationId, async (trx) => {
       const sale = await this.sales.detail(trx, viewer, saleId);
-      const org = await trx.selectFrom('organizations').select(['name', 'timezone', 'currency']).executeTakeFirstOrThrow();
+      const org = await trx.selectFrom('organizations').select(['name', 'timezone', 'currency', 'receipt_settings', 'logo_key']).executeTakeFirstOrThrow();
+      const settings = receiptSettings(org.receipt_settings);
+      const bankAccount = settings.showBankAccount ? await this.bankAccountFor(trx, sale.locationId) : null;
+      const logoDataUri = settings.showLogo && org.logo_key ? await this.logoDataUri(org.logo_key) : null;
       const branch = await trx
         .selectFrom('locations')
         .select(['name', 'address', 'phone'])
@@ -90,8 +100,42 @@ export class ReceiptsService {
           : null,
         status: sale.status,
         voidReason: sale.voidReason,
+        settings,
+        logoDataUri,
+        bankAccount,
+        taxes: sale.taxes.map((t) => ({
+          label: taxLabel(t, (m) => formatMoney(m, org.currency, 'code')),
+          amountMinor: t.taxMinor,
+          inclusive: t.application === 'inclusive',
+        })),
+        creditDueDate: sale.creditDueDate,
       };
     });
+  }
+
+  /** The branch's default account if it has one, else any active account shown at the branch. */
+  private async bankAccountFor(trx: Transaction<DB>, locationId: string) {
+    const account = await trx
+      .selectFrom('bank_accounts as a')
+      .leftJoin('bank_account_branches as b', (join) => join.onRef('b.bank_account_id', '=', 'a.id').on('b.location_id', '=', locationId))
+      .select(['a.bank_name', 'a.account_name', 'a.account_number'])
+      .where('a.is_active', '=', true)
+      .where((eb) => eb.or([eb('a.all_branches', '=', true), eb('b.location_id', 'is not', null)]))
+      .orderBy('a.is_default', 'desc')
+      .orderBy('a.created_at')
+      .limit(1)
+      .executeTakeFirst();
+    return account ? { bankName: account.bank_name, accountName: account.account_name, accountNumber: account.account_number } : null;
+  }
+
+  /** The logo embedded in the page itself, so shared receipt links never expire their image. */
+  private async logoDataUri(key: string): Promise<string | null> {
+    try {
+      const bytes = await this.storage.get(key);
+      return `data:${key.endsWith('.png') ? 'image/png' : 'image/jpeg'};base64,${bytes.toString('base64')}`;
+    } catch {
+      return null;
+    }
   }
 
   private sign(organizationId: string, saleId: string): string {

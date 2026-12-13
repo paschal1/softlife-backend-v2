@@ -27,16 +27,26 @@ import type {
   SessionSalesSummaryDto,
 } from './dto/registers.dto';
 import { buildCashBreakdown, CashBreakdown, evaluateVariance } from './eod';
+import { PermissionsCache } from '../../auth/permissions-cache.service';
+import type { ManagerApprovalInput } from '../../auth/manager-approval.service';
+import { ApprovalPolicy } from '../approvals/approval-policy.service';
+import { canApprove, type ApprovalAction, type ApprovalContext } from '../approvals/approval-rules';
 
 type Trx = Transaction<DB>;
 
-const SUPERVISOR_ROLES = new Set(['owner', 'manager']);
+/** For operations synced from an offline till: approval given there, checked here, flagged if not valid. */
+export interface OfflineApproval {
+  approvedById: string | null;
+  flags: string[];
+}
 
 @Injectable()
 export class RegisterSessionsService {
   constructor(
     private readonly tenantDb: TenantDatabase,
     private readonly events: EventPublisher,
+    private readonly access: PermissionsCache,
+    private readonly approvals: ApprovalPolicy,
   ) {}
 
   // ─── Clock-in (REG-01) ─────────────────────────────────────────────────────────
@@ -71,6 +81,10 @@ export class RegisterSessionsService {
           .executeTakeFirst();
         if (!register) throw new NotFoundException('Register not found');
         if (!register.is_active) throw new BadRequestException('This register has been deactivated');
+        const me = await this.access.forUser(auth.organizationId, auth.userId);
+        if (me && me.branchIds.length > 0 && !me.branchIds.includes(register.location_id)) {
+          throw new ForbiddenException("You aren't set up to work at this branch. A manager can change that on your staff profile.");
+        }
 
         const occupied = await trx
           .selectFrom('register_sessions as s')
@@ -189,7 +203,7 @@ export class RegisterSessionsService {
 
   // ─── Pay-ins / pay-outs ────────────────────────────────────────────────────────
 
-  async recordCashMovement(auth: AuthContext, sessionId: string, dto: CreateCashMovementDto): Promise<CashMovementDto> {
+  async recordCashMovement(auth: AuthContext, sessionId: string, dto: CreateCashMovementDto, offline?: OfflineApproval): Promise<CashMovementDto> {
     return this.tenantDb.transaction(async (trx) => {
       if (dto.id) {
         const existing = await trx
@@ -218,6 +232,7 @@ export class RegisterSessionsService {
         }
       }
 
+      const approvedBy = dto.kind === 'pay_out' ? await this.approve(auth, 'pay_out', dto.managerApproval, { amountMinor: dto.amountMinor }, offline) : null;
       const movement = await this.insertMovement(trx, auth, sessionId, dto.kind, signed, dto.reason.trim(), dto.id);
 
       await this.events.record(trx, {
@@ -225,7 +240,7 @@ export class RegisterSessionsService {
         aggregateType: 'register_session',
         aggregateId: sessionId,
         locationId: session.location_id,
-        payload: { kind: dto.kind, amountMinor: signed, reason: dto.reason.trim(), movementId: movement.id },
+        payload: { kind: dto.kind, amountMinor: signed, reason: dto.reason.trim(), movementId: movement.id, approvedBy },
       });
 
       return toCashMovementDto(movement);
@@ -244,7 +259,7 @@ export class RegisterSessionsService {
   }
 
   /** Step 2 of EOD: record the counted cash, compute and flag the variance, close the till. */
-  async close(auth: AuthContext, sessionId: string, dto: CloseSessionDto, options: { occurredAt?: Date } = {}): Promise<RegisterSessionReportDto> {
+  async close(auth: AuthContext, sessionId: string, dto: CloseSessionDto, options: { occurredAt?: Date; offline?: OfflineApproval } = {}): Promise<RegisterSessionReportDto> {
     return this.tenantDb.transaction(async (trx) => {
       const session = await this.lockSession(trx, sessionId);
       assertCanOperate(auth, session.user_id);
@@ -266,6 +281,7 @@ export class RegisterSessionsService {
         org.eod_variance_alert_kobo,
       );
       const note = dto.note?.trim() || null;
+      const approvedBy = flagged ? await this.approve(auth, 'close_with_variance', dto.managerApproval, {}, options.offline) : null;
 
       await trx
         .updateTable('register_sessions')
@@ -295,6 +311,7 @@ export class RegisterSessionsService {
             registerId: session.register_id,
             staffId: session.user_id,
             closedBy: auth.userId,
+            approvedBy,
             expectedCashMinor: cash.expectedCashMinor,
             countedCashMinor: dto.countedCashMinor,
             varianceMinor,
@@ -329,7 +346,7 @@ export class RegisterSessionsService {
   async list(auth: AuthContext, query: ListSessionsQueryDto): Promise<RegisterSessionPageDto> {
     const limit = query.limit ?? 50;
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
-    const ownOnly = !SUPERVISOR_ROLES.has(auth.role);
+    const ownOnly = !auth.permissions.has('sales.view_all');
 
     return this.tenantDb.transaction(async (trx) => {
       const rows = await this.sessionQuery(trx)
@@ -360,7 +377,7 @@ export class RegisterSessionsService {
   async get(auth: AuthContext, sessionId: string): Promise<RegisterSessionReportDto> {
     return this.tenantDb.transaction(async (trx) => {
       const report = await this.requireReport(trx, sessionId);
-      if (!SUPERVISOR_ROLES.has(auth.role) && report.staffId !== auth.userId) {
+      if (!auth.permissions.has('sales.view_all') && report.staffId !== auth.userId) {
         throw new NotFoundException('Register session not found');
       }
       return report;
@@ -368,6 +385,16 @@ export class RegisterSessionsService {
   }
 
   // ─── Internals ─────────────────────────────────────────────────────────────────
+
+  /** Online: the approval rules, with a PIN when needed. Offline: the till's claim, flagged if it doesn't hold. */
+  private async approve(auth: AuthContext, action: ApprovalAction, approval: ManagerApprovalInput | undefined, context: ApprovalContext, offline?: OfflineApproval): Promise<string | null> {
+    if (!offline) return this.approvals.require(auth, action, approval, context);
+    if (!(await this.approvals.needs(auth, action, context))) return null;
+    const claimed = offline.approvedById ? await this.access.forUser(auth.organizationId, offline.approvedById) : null;
+    if (claimed?.isActive && canApprove(claimed.permissions, action)) return offline.approvedById;
+    offline.flags.push(`unapproved_${action}`);
+    return null;
+  }
 
   private sessionQuery(trx: Trx) {
     return trx
@@ -415,6 +442,7 @@ export class RegisterSessionsService {
         cashMinor: by.cash ?? 0,
         transferMinor: by.transfer ?? 0,
         cardMinor: by.card ?? 0,
+        mobileMoneyMinor: by.mobile_money ?? 0,
         walletMinor: by.wallet ?? 0,
         creditMinor: by.credit ?? 0,
         payOnDeliveryMinor: by.pay_on_delivery ?? 0,
@@ -473,7 +501,7 @@ export class RegisterSessionsService {
 
 /** Staff operate their own session; owners and managers can operate anyone's (supervised EOD). */
 function assertCanOperate(auth: AuthContext, sessionOwnerId: string): void {
-  if (auth.userId !== sessionOwnerId && !SUPERVISOR_ROLES.has(auth.role)) {
+  if (auth.userId !== sessionOwnerId && !auth.permissions.has('registers.manage')) {
     throw new ForbiddenException('Only the staff member on this register, or a manager, can do this');
   }
 }

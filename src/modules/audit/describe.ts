@@ -34,12 +34,31 @@ const FIELD_LABELS: Record<string, string> = {
   defaultCreditLimitMinor: 'default credit limit',
   enabledOrderTypes: 'order types',
   dailyDigestHour: 'digest hour',
+  enabled_payment_methods: 'payment methods',
+  enabled_modules: 'modules',
+  receipt_settings: 'receipt',
+  required_fields: 'required fields',
+  business_type: 'business type',
+  country_code: 'country',
+  logo_key: 'logo',
+  wallet_cash_topups: 'cash wallet top-ups',
+  late_close_buffer_minutes: 'late-closing buffer (minutes)',
+  roleName: 'role',
+  rateBps: 'rate (basis points)',
+  application: 'applied',
+  default_credit_terms_days: 'default credit terms (days)',
+  credit_terms_days: 'credit terms (days)',
+  defaultCreditTermsDays: 'default credit terms (days)',
+  fullName: 'name',
+  branchIds: 'branches',
+  defaultLocationId: 'default branch',
 };
 
 function show(field: string, value: unknown, money: (v: unknown) => string): string {
   if (value === null || value === undefined || value === '') return '(none)';
   if (/(minor|kobo)$/i.test(field)) return money(value);
-  if (Array.isArray(value)) return value.join(', ');
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '(none)';
+  if (typeof value === 'object') return 'updated';
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
   return String(value);
 }
@@ -126,6 +145,54 @@ export function describeEntry(e: DescribableEntry, currency: string, display: 's
       return `Alert: ${String(a.rule ?? '').replace(/_/g, ' ')}`;
     case 'sync.flagged':
       return `Offline sale #${String(a.number)} flagged: ${(Array.isArray(a.flags) ? a.flags : []).join(', ').replace(/_/g, ' ')}`;
+    case 'role.created':
+      return `Created the ${String(a.name)} role`;
+    case 'role.updated':
+      return `Changed the ${String(a.name ?? who)} role${a.staffAffected ? ` (${String(a.staffAffected)} staff affected)` : ''}`;
+    case 'user.updated':
+      return `Changed ${who}: ${describeChanges(b, a, money)}`;
+    case 'approval.granted':
+      return `Manager approved: ${String(a.action ?? '').replace(/_/g, ' ')}`;
+    case 'cart.item_removed':
+      return `Removed ${money(a.valueMinor)} of items from a sale${a.approved ? ' (approved)' : a.approvalRequired ? ' WITHOUT the required approval' : ''}`;
+    case 'cart.sale_cleared':
+      return `Cleared a ${money(a.valueMinor)} sale${a.approved ? ' (approved)' : ' without a manager'}`;
+    case 'custom_order.changed': {
+      const what: Record<string, string> = {
+        quoted: 'quoted', quote_edited: 'quote changed', confirmed: 'accepted and started', ready: 'ready', in_production: 'in production',
+        delivered: 'handed over', cancelled: 'cancelled', artwork_approved: 'artwork approved by the customer',
+      };
+      const c = String(a.change);
+      if (c === 'payment') return `Order #${String(a.number)} (${String(a.customerName)}): payment of ${money(a.amountMinor)} by ${String(a.method)}`;
+      if (c === 'stage') return `Order #${String(a.number)}: ${String(a.stage)} ${String(a.stageStatus).replace(/_/g, ' ')}`;
+      if (c === 'materials') return `Order #${String(a.number)}: materials used (${money(a.costMinor)})`;
+      if (c === 'file') return `Order #${String(a.number)}: ${String(a.kind)} uploaded (${String(a.filename)})`;
+      return `Order #${String(a.number)} for ${String(a.customerName)} ${what[c] ?? c.replace(/_/g, ' ')} (${money(a.totalMinor)})`;
+    }
+    case 'supplier.created':
+      return `Added supplier ${String(a.name)}`;
+    case 'supplier.updated':
+      return `Changed supplier ${String(a.name ?? who)}: ${describeChanges(b, a, money)}`;
+    case 'supplier.paid':
+      return `Paid ${String(a.supplierName)} ${money(a.amountMinor)} by ${String(a.method)}`;
+    case 'supplier.return':
+      return `Returned stock to ${String(a.supplierName)} (${money(a.stockValueMinor)}), credit ${money(a.creditMinor)}: ${String(a.reason)}`;
+    case 'purchase_order.changed':
+      return `Purchase order #${String(a.number)} to ${String(a.supplierName)} ${String(a.change).replace(/_/g, ' ')} (${money(a.totalMinor)})`;
+    case 'goods_receipt.changed':
+      return `Delivery #${String(a.number)}${a.supplierName ? ` from ${String(a.supplierName)}` : ''} ${String(a.change)}`;
+    case 'stock_count.changed':
+      return `Stock count #${String(a.number)} ${String(a.change)}${a.corrections !== undefined ? ` (${String(a.corrections)} corrections)` : ''}`;
+    case 'transfer.changed':
+      return `Transfer #${String(a.number)} ${String(a.from)} → ${String(a.to)} ${String(a.change).replace(/_/g, ' ')}`;
+    case 'approval.requested':
+      return `Submitted for approval: ${String(a.title)}`;
+    case 'stock.batch_details_set':
+      return 'Gave starting stock its batch numbers and expiry dates';
+    case 'tax.created':
+      return `Added the ${String(a.name)} tax`;
+    case 'tax.updated':
+      return `Changed the ${String(a.name ?? who)} tax: ${describeChanges(b, a, money)}`;
     case 'audit.exported':
       return `Exported the audit log as ${String(a.format ?? '').toUpperCase()}`;
     default: {

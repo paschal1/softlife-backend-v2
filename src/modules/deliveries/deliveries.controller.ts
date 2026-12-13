@@ -1,8 +1,9 @@
+import { RequiresModule } from '../../auth/decorators/requires-module.decorator';
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
 import { DeliveriesService } from './deliveries.service';
 import {
   AssignDeliveryDto,
@@ -19,6 +20,7 @@ import {
 
 @ApiTags('Deliveries')
 @ApiBearerAuth()
+@RequiresModule('deliveries')
 @Controller('deliveries')
 export class DeliveriesController {
   constructor(private readonly deliveries: DeliveriesService) {}
@@ -59,7 +61,7 @@ export class DeliveriesController {
 
   @Post(':id/assign')
   @HttpCode(HttpStatus.OK)
-  @Roles('owner', 'manager')
+  @RequirePermission('deliveries.dispatch')
   @ApiOperation({ summary: 'Assign a driver and expected time (DEL-02)', description: 'Also used to reassign after a failed attempt.' })
   @ApiOkResponse({ type: DeliveryDto })
   assign(@CurrentUser() auth: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AssignDeliveryDto): Promise<DeliveryDto> {

@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import { PHONE_PATTERN, PIN_PATTERN } from '../../../auth/dto/auth.dto';
 import { ROLES, type Role } from '../../../database/database.types';
 
@@ -7,9 +7,15 @@ export class CreateUserDto {
   @IsString() @IsNotEmpty() @MaxLength(120)
   fullName!: string;
 
-  @ApiProperty({ enum: ROLES })
+  /** The role to give (from GET /roles). Takes precedence over `role`. */
+  @IsOptional() @IsUUID()
+  roleId?: string;
+
+  /** Or a built-in role by type. One of roleId or role is required. */
+  @ApiPropertyOptional({ enum: ROLES })
+  @ValidateIf((o: CreateUserDto) => !o.roleId)
   @IsIn(ROLES)
-  role!: Role;
+  role?: (typeof ROLES)[number];
 
   @IsOptional() @IsEmail() @MaxLength(254)
   email?: string;
@@ -26,6 +32,31 @@ export class CreateUserDto {
 
   @IsOptional() @IsUUID()
   defaultLocationId?: string;
+
+  /** Branches they may work at. Omit or empty = every branch. */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  branchIds?: string[];
+}
+
+/** Send only what changes. */
+export class UpdateUserDto {
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(120)
+  fullName?: string;
+
+  @IsOptional() @IsUUID()
+  roleId?: string;
+
+  /** Deactivated staff are signed out within 30 seconds and can't sign in; their history stays. */
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
+
+  @ApiProperty({ type: String, nullable: true, required: false })
+  @IsOptional() @IsUUID()
+  defaultLocationId?: string | null;
+
+  /** Empty = every branch. */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  branchIds?: string[];
 }
 
 export class SetPinDto {
@@ -43,11 +74,19 @@ export class UserDto {
   @ApiProperty({ type: String, nullable: true })
   phone!: string | null;
 
-  @ApiProperty({ enum: ROLES })
+  /** The role's type: owner, manager, cashier, driver or custom. */
+  @ApiProperty({ enum: [...ROLES, 'custom'] })
   role!: Role;
+
+  roleId!: string;
+  roleName!: string;
 
   @ApiProperty({ type: String, nullable: true })
   defaultLocationId!: string | null;
+
+  /** Empty = every branch. */
+  @ApiProperty({ type: [String] })
+  branchIds!: string[];
 
   isActive!: boolean;
   /** Can sign in to the back office. */

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { isUuid, uuidv7 } from '../../common/ids/uuidv7';
 import type { DB } from '../../database/database.types';
 import { FcmChannel } from './channels/fcm.channel';
@@ -17,9 +17,27 @@ export class NotificationService {
     private readonly sms: TermiiChannel,
   ) {}
 
-  /** Owners and managers who should hear about things (INS-02). */
+  /** Active staff who can approve others' submissions (owners always). */
+  async approvers(trx: Transaction<DB>): Promise<string[]> {
+    const rows = await trx
+      .selectFrom('users as u')
+      .innerJoin('roles as r', 'r.id', 'u.role_id')
+      .select('u.id')
+      .where('u.is_active', '=', true)
+      .where((eb) => eb.or([eb('r.kind', '=', 'owner'), eb(sql<string>`'approvals.give'`, '=', eb.fn.any('r.permissions'))]))
+      .execute();
+    return rows.map((r) => r.id);
+  }
+
+  /** Who hears about things (INS-02): active staff whose role includes insights.view (owners always). */
   async supervisors(trx: Transaction<DB>): Promise<string[]> {
-    const rows = await trx.selectFrom('users').select('id').where('role', 'in', ['owner', 'manager']).where('is_active', '=', true).execute();
+    const rows = await trx
+      .selectFrom('users as u')
+      .innerJoin('roles as r', 'r.id', 'u.role_id')
+      .select('u.id')
+      .where('u.is_active', '=', true)
+      .where((eb) => eb.or([eb('r.kind', '=', 'owner'), eb(sql<string>`'insights.view'`, '=', eb.fn.any('r.permissions'))]))
+      .execute();
     return rows.map((r) => r.id);
   }
 

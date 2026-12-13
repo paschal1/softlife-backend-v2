@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Kysely, sql } from 'kysely';
+import { Kysely, sql, type Transaction } from 'kysely';
 import { timingSafeEqual } from 'node:crypto';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../common/db/pg-errors';
 import { isUuid, uuidv7 } from '../common/ids/uuidv7';
@@ -19,8 +19,8 @@ import type { DB } from '../database/database.types';
 import { TenantDatabase } from '../database/tenant-database.service';
 import { EventPublisher } from '../events/event-publisher.service';
 import { EventTypes } from '../events/event-types';
-import type { AuthContext, AuthTokens } from './auth.types';
-import type { LoginDto, PinLoginDto, SignupDto } from './dto/auth.dto';
+import type { AuthContext, AuthTokens, DeviceSession } from './auth.types';
+import type { ChangePasswordDto, ChangePinDto, LoginDto, PinLoginDto, SignupDto } from './dto/auth.dto';
 import { PasswordHasher } from './password-hasher.service';
 import { PIN_LOCK_MINUTES, PinVerifier } from './pin-verifier.service';
 import { hashRefreshSecret, SessionService } from './session.service';
@@ -39,7 +39,7 @@ export class AuthService {
   ) {}
 
   /** Creates the organization, its first branch and the owner account in one transaction. */
-  async signup(dto: SignupDto): Promise<AuthTokens> {
+  async signup(dto: SignupDto, userAgent?: string): Promise<AuthTokens> {
     if (!dto.email && !dto.phone) {
       throw new BadRequestException('Provide an email address or phone number to sign in with');
     }
@@ -108,6 +108,8 @@ export class AuthService {
           trx,
           { id: userId, organization_id: organizationId, full_name: fullName, role: 'owner', default_location_id: locationId },
           'password',
+          undefined,
+          userAgent,
         );
       });
       return stripSessionId(tokens);
@@ -120,7 +122,7 @@ export class AuthService {
   }
 
   /** Back-office login with email or phone + password. */
-  async login(dto: LoginDto): Promise<AuthTokens> {
+  async login(dto: LoginDto, userAgent?: string): Promise<AuthTokens> {
     const identifier = dto.identifier.trim();
     const byEmail = identifier.includes('@');
     // A number that can't be parsed simply won't match anyone (no hint about which part was wrong).
@@ -155,7 +157,7 @@ export class AuthService {
 
     const tokens = await this.systemDb.transaction().execute(async (trx) => {
       await trx.updateTable('users').set({ last_login_at: sql`now()` }).where('id', '=', user.id).execute();
-      return this.sessions.issue(trx, user, 'password');
+      return this.sessions.issue(trx, user, 'password', undefined, userAgent);
     });
     return stripSessionId(tokens);
   }
@@ -165,7 +167,7 @@ export class AuthService {
    * The caller's token proves the device belongs to this organization; the PIN
    * proves which staff member is now at the register.
    */
-  async pinLogin(device: AuthContext, dto: PinLoginDto): Promise<AuthTokens> {
+  async pinLogin(device: AuthContext, dto: PinLoginDto, userAgent?: string): Promise<AuthTokens> {
     type Outcome = { ok: true; tokens: AuthTokens } | { ok: false; reason: 'invalid' | 'locked' };
 
     // Failed attempts must be COMMITTED before we reject, so the transaction returns
@@ -181,7 +183,7 @@ export class AuthService {
       if (!check.ok) return check;
 
       await trx.updateTable('users').set({ last_login_at: sql`now()` }).where('id', '=', check.user.id).execute();
-      return { ok: true, tokens: stripSessionId(await this.sessions.issue(trx, check.user, 'pin')) };
+      return { ok: true, tokens: stripSessionId(await this.sessions.issue(trx, check.user, 'pin', undefined, userAgent)) };
     });
 
     if (!outcome.ok) {
@@ -195,7 +197,7 @@ export class AuthService {
   }
 
   /** Rotates a refresh token. Presenting an already-rotated token revokes the whole login. */
-  async refresh(refreshToken: string): Promise<AuthTokens> {
+  async refresh(refreshToken: string, userAgent?: string): Promise<AuthTokens> {
     const [sessionId, secret] = refreshToken.split('.');
     if (!sessionId || !secret || !isUuid(sessionId)) throw new UnauthorizedException('Invalid refresh token');
 
@@ -234,7 +236,7 @@ export class AuthService {
         .executeTakeFirst();
       if (!user) return { ok: false, message: 'Account is no longer active' };
 
-      const tokens = await this.sessions.issue(trx, user, session.kind, session.family_id);
+      const tokens = await this.sessions.issue(trx, user, session.kind, session.family_id, userAgent ?? session.user_agent);
       await trx
         .updateTable('auth_sessions')
         .set({ revoked_at: sql`now()`, replaced_by: tokens.sessionId })
@@ -263,6 +265,130 @@ export class AuthService {
         .where('revoked_at', 'is', null)
         .execute();
     });
+  }
+
+  // ─── Account security ─────────────────────────────────────────────────────────
+
+  /** Changes the caller's password and signs out every other device. */
+  async changePassword(auth: AuthContext, dto: ChangePasswordDto): Promise<void> {
+    if (dto.newPassword === dto.currentPassword) throw new BadRequestException('The new password must be different');
+    const newHash = await this.passwords.hash(dto.newPassword);
+    await this.tenantDb.transaction(async (trx) => {
+      const user = await trx.selectFrom('users').select(['password_hash']).where('id', '=', auth.userId).forUpdate().executeTakeFirstOrThrow();
+      if (!user.password_hash || !(await this.passwords.verify(user.password_hash, dto.currentPassword))) {
+        throw new UnauthorizedException('Current password is incorrect');
+      }
+      await trx.updateTable('users').set({ password_hash: newHash }).where('id', '=', auth.userId).execute();
+      const revoked = await this.revokeFamilies(trx, auth, 'others');
+      await this.events.record(trx, {
+        type: EventTypes.PasswordChanged,
+        aggregateType: 'user',
+        aggregateId: auth.userId,
+        payload: { otherDevicesSignedOut: revoked },
+      });
+    });
+  }
+
+  /**
+   * Changes the caller's own PIN. If they already have one, the current PIN is required and
+   * wrong guesses count toward the usual lockout (committed before refusing).
+   */
+  async changePin(auth: AuthContext, dto: ChangePinDto): Promise<void> {
+    const newHash = await this.passwords.hash(dto.newPin);
+    type Outcome = { ok: true } | { ok: false; message: string };
+    const outcome = await this.tenantDb.transaction(async (trx): Promise<Outcome> => {
+      const user = await trx.selectFrom('users').select('pin_hash').where('id', '=', auth.userId).executeTakeFirstOrThrow();
+      if (user.pin_hash) {
+        if (!dto.currentPin) return { ok: false, message: 'Enter your current PIN' };
+        const check = await this.pins.check(trx, {
+          organizationId: auth.organizationId,
+          userId: auth.userId,
+          pin: dto.currentPin,
+          attemptedBy: auth.userId,
+          locationId: auth.locationId,
+        });
+        if (!check.ok) {
+          return { ok: false, message: check.reason === 'locked' ? `PIN locked for ${PIN_LOCK_MINUTES} minutes after too many wrong attempts` : 'Current PIN is incorrect' };
+        }
+      }
+      await trx.updateTable('users').set({ pin_hash: newHash, pin_failed_attempts: 0, pin_locked_until: null }).where('id', '=', auth.userId).execute();
+      await this.events.record(trx, { type: EventTypes.UserPinChanged, aggregateType: 'user', aggregateId: auth.userId, payload: { selfService: true } });
+      return { ok: true };
+    });
+    if (!outcome.ok) throw new UnauthorizedException(outcome.message);
+  }
+
+  /** "Where I'm signed in": one entry per login, newest activity first. */
+  async sessionsList(auth: AuthContext): Promise<DeviceSession[]> {
+    return this.tenantDb.transaction(async (trx) => {
+      const rows = await trx
+        .selectFrom('auth_sessions as s')
+        .select([
+          's.id',
+          's.family_id',
+          's.kind',
+          's.user_agent',
+          's.created_at',
+          (eb) => eb.selectFrom('auth_sessions as f').select((e) => e.fn.min('f.created_at').as('first')).whereRef('f.family_id', '=', 's.family_id').as('signed_in_at'),
+        ])
+        .where('s.user_id', '=', auth.userId)
+        .where('s.revoked_at', 'is', null)
+        .where('s.expires_at', '>', sql<Date>`now()`)
+        .orderBy('s.created_at', 'desc')
+        .execute();
+      const currentFamily = await this.familyOf(trx, auth.sessionId);
+      return rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        device: r.user_agent,
+        signedInAt: (r.signed_in_at as Date | null) ?? r.created_at,
+        lastActiveAt: r.created_at,
+        current: r.family_id === currentFamily,
+      }));
+    });
+  }
+
+  /** Signs out one login (all its rotated tokens). */
+  async revokeSession(auth: AuthContext, sessionId: string): Promise<void> {
+    await this.tenantDb.transaction(async (trx) => {
+      const s = await trx.selectFrom('auth_sessions').select(['family_id', 'user_id']).where('id', '=', sessionId).executeTakeFirst();
+      if (!s || s.user_id !== auth.userId) throw new NotFoundException('Session not found');
+      await trx.updateTable('auth_sessions').set({ revoked_at: sql`now()` }).where('family_id', '=', s.family_id).where('revoked_at', 'is', null).execute();
+      await this.events.record(trx, { type: EventTypes.SessionsRevoked, aggregateType: 'user', aggregateId: auth.userId, payload: { scope: 'one', count: 1 } });
+    });
+  }
+
+  /** Signs out every device except this one. */
+  async revokeOtherSessions(auth: AuthContext): Promise<{ signedOut: number }> {
+    return this.tenantDb.transaction(async (trx) => {
+      const count = await this.revokeFamilies(trx, auth, 'others');
+      await this.events.record(trx, { type: EventTypes.SessionsRevoked, aggregateType: 'user', aggregateId: auth.userId, payload: { scope: 'others', count } });
+      return { signedOut: count };
+    });
+  }
+
+  private async familyOf(trx: Transaction<DB>, sessionId: string): Promise<string | null> {
+    return (await trx.selectFrom('auth_sessions').select('family_id').where('id', '=', sessionId).executeTakeFirst())?.family_id ?? null;
+  }
+
+  private async revokeFamilies(trx: Transaction<DB>, auth: AuthContext, scope: 'others'): Promise<number> {
+    const current = await this.familyOf(trx, auth.sessionId);
+    const families = await trx
+      .selectFrom('auth_sessions')
+      .select('family_id')
+      .distinct()
+      .where('user_id', '=', auth.userId)
+      .where('revoked_at', 'is', null)
+      .$if(scope === 'others' && current !== null, (qb) => qb.where('family_id', '<>', current!))
+      .execute();
+    if (families.length === 0) return 0;
+    await trx
+      .updateTable('auth_sessions')
+      .set({ revoked_at: sql`now()` })
+      .where('family_id', 'in', families.map((f) => f.family_id))
+      .where('revoked_at', 'is', null)
+      .execute();
+    return families.length;
   }
 
   async me(auth: AuthContext) {

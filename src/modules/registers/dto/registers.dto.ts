@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import { ManagerApprovalDto } from '../../sales/dto/sales.dto';
 import {
+  ValidateNested,
+  IsBoolean,
   IsIn,
   IsInt,
   IsISO8601,
@@ -25,6 +28,16 @@ export class CreateRegisterDto {
   /** e.g. "Front Counter", "Till 2" */
   @IsString() @IsNotEmpty() @MaxLength(80)
   name!: string;
+}
+
+/** Send only what changes. */
+export class UpdateRegisterDto {
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(80)
+  name?: string;
+
+  /** A register with an open session can't be deactivated. */
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
 }
 
 export class ClockInDto {
@@ -60,6 +73,10 @@ export class CreateCashMovementDto {
   /** Optional client-generated UUIDv7 for safe retries. */
   @IsOptional() @IsUUID()
   id?: string;
+
+  /** When the approval rules require it (large pay-outs), a manager's PIN. */
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
 }
 
 export class CloseSessionDto {
@@ -70,6 +87,10 @@ export class CloseSessionDto {
   /** Staff explanation, especially useful when there is a variance. */
   @IsOptional() @IsString() @MaxLength(500)
   note?: string;
+
+  /** When the approval rules require it (closing with a flagged variance), a manager's PIN. */
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
 }
 
 export class ListRegistersQueryDto {
@@ -191,6 +212,7 @@ export class SalesByMethodDto {
   cashMinor!: number;
   transferMinor!: number;
   cardMinor!: number;
+  mobileMoneyMinor!: number;
   walletMinor!: number;
   creditMinor!: number;
   /** Still to be collected at the door or at pickup. */

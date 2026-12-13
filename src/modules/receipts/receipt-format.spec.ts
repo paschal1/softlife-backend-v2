@@ -1,3 +1,4 @@
+import { DEFAULT_RECEIPT } from '../settings/policies';
 import { escapeHtml, ReceiptData, renderHtml, renderText } from './receipt-format';
 
 const receipt: ReceiptData = {
@@ -26,6 +27,11 @@ const receipt: ReceiptData = {
   delivery: null,
   status: 'completed',
   voidReason: null,
+  settings: DEFAULT_RECEIPT,
+  logoDataUri: null,
+  bankAccount: null,
+  taxes: [],
+  creditDueDate: null,
 };
 
 describe('renderText', () => {
@@ -46,6 +52,31 @@ describe('renderText', () => {
     const text = renderText({ ...receipt, currency: 'GHS' });
     expect(text).toContain('TOTAL (GHS)');
     expect(renderHtml({ ...receipt, currency: 'GHS' })).toContain('GH₵5,000.00');
+  });
+
+  it('follows the owner\'s receipt settings', () => {
+    const lean = renderText({ ...receipt, settings: { ...DEFAULT_RECEIPT, showCashier: false, showCustomer: false, showTenderedAndChange: false, footer: 'No refunds\nThank you' } });
+    expect(lean).not.toContain('Served by');
+    expect(lean).not.toContain('Mama Nkechi');
+    expect(lean).not.toContain('Change');
+    expect(lean).toContain('No refunds');
+  });
+
+  it('shows where to pay by transfer only when money is still due', () => {
+    const bankAccount = { bankName: 'Access Bank', accountName: 'Aqua Pure Ltd', accountNumber: '0123456789' };
+    expect(renderText({ ...receipt, bankAccount })).not.toContain('0123456789');
+    expect(renderText({ ...receipt, bankAccount, creditMinor: 100_000 })).toContain('0123456789');
+  });
+
+  it('shows taxes: added ones before the total, included ones after', () => {
+    const text = renderText({ ...receipt, taxes: [{ label: 'VAT 7.5%', amountMinor: 37_500, inclusive: false }, { label: 'Levy 1%', amountMinor: 5_000, inclusive: true }] });
+    const lines = text.split('\n');
+    const vat = lines.findIndex((l) => l.startsWith('VAT 7.5%'));
+    const total = lines.findIndex((l) => l.startsWith('TOTAL'));
+    const levy = lines.findIndex((l) => l.includes('Includes Levy 1%'));
+    expect(vat).toBeGreaterThan(-1);
+    expect(vat).toBeLessThan(total);
+    expect(levy).toBeGreaterThan(total);
   });
 
   it('marks voided receipts', () => {

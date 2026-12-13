@@ -5,11 +5,11 @@ import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { decodeCursor, encodeCursor, likeEscape } from '../../common/pagination';
 import { callingCode, normalizePhone } from '../../common/phone';
-import { isSupervisor } from '../../common/roles';
 import type { CustomersTable, DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
+import { OrgPolicies } from '../settings/org-policies.service';
 import type { CreateCustomerDto, CustomerDto, CustomerPageDto, ListCustomersQueryDto, UpdateCustomerDto } from './dto/customers.dto';
 
 type Trx = Transaction<DB>;
@@ -20,16 +20,24 @@ export class CustomersService {
   constructor(
     private readonly tenantDb: TenantDatabase,
     private readonly events: EventPublisher,
+    private readonly policies: OrgPolicies,
   ) {}
 
   async create(auth: AuthContext, dto: CreateCustomerDto): Promise<CustomerDto> {
     // CUST-02: tags drive wholesale pricing, and limits drive credit exposure, so they are not cashier decisions.
-    if (dto.type && dto.type !== 'retail' && !isSupervisor(auth.role)) {
-      throw new ForbiddenException('Only owners and managers can tag customers as wholesale, VIP or staff');
+    if (dto.type && dto.type !== 'retail' && !auth.permissions.has('customers.manage')) {
+      throw new ForbiddenException("Your role can't tag customers as wholesale, VIP or staff");
     }
-    if (dto.creditLimitMinor !== undefined && auth.role !== 'owner') {
-      throw new ForbiddenException('Only the owner can set credit limits');
+    if ((dto.creditLimitMinor !== undefined || dto.creditTermsDays !== undefined) && !auth.permissions.has('credit.limits')) {
+      throw new ForbiddenException("Your role can't set credit limits or terms");
     }
+    const { required } = await this.policies.get(auth.organizationId);
+    const missing = [
+      required.customerPhone && !dto.phone ? 'phone number' : null,
+      required.customerAddress && !dto.address?.trim() ? 'address' : null,
+      required.customerEmail && !dto.email ? 'email' : null,
+    ].filter(Boolean);
+    if (missing.length > 0) throw new BadRequestException(`This business requires a customer ${missing.join(', ')}`);
 
     return this.withFriendlyErrors(() =>
       this.tenantDb.transaction(async (trx) => {
@@ -53,6 +61,7 @@ export class CustomersService {
             type: dto.type ?? 'retail',
             address: dto.address?.trim() || null,
             credit_limit_kobo: dto.creditLimitMinor ?? null,
+            credit_terms_days: dto.creditTermsDays ?? null,
             notes: dto.notes?.trim() || null,
             created_by: auth.userId,
           })
@@ -78,11 +87,15 @@ export class CustomersService {
   }
 
   async update(auth: AuthContext, id: string, dto: UpdateCustomerDto): Promise<CustomerDto> {
-    if ((dto.type !== undefined || dto.isActive !== undefined) && !isSupervisor(auth.role)) {
-      throw new ForbiddenException('Only owners and managers can change a customer type or status');
+    if ((dto.type !== undefined || dto.isActive !== undefined) && !auth.permissions.has('customers.manage')) {
+      throw new ForbiddenException("Your role can't change a customer's type or status");
     }
-    if (dto.creditLimitMinor !== undefined && auth.role !== 'owner') {
-      throw new ForbiddenException('Only the owner can set credit limits');
+    if ((dto.creditLimitMinor !== undefined || dto.creditTermsDays !== undefined) && !auth.permissions.has('credit.limits')) {
+      throw new ForbiddenException("Your role can't set credit limits or terms");
+    }
+    const { required } = await this.policies.get(auth.organizationId);
+    if ((required.customerPhone && dto.phone === null) || (required.customerAddress && dto.address === null) || (required.customerEmail && dto.email === null)) {
+      throw new BadRequestException("This business requires that detail, so it can't be removed");
     }
 
     return this.withFriendlyErrors(() =>
@@ -100,6 +113,7 @@ export class CustomersService {
         if (dto.type !== undefined) next.type = dto.type;
         if (dto.address !== undefined) next.address = dto.address?.trim() || null;
         if (dto.creditLimitMinor !== undefined) next.credit_limit_kobo = dto.creditLimitMinor;
+        if (dto.creditTermsDays !== undefined) next.credit_terms_days = dto.creditTermsDays;
         if (dto.notes !== undefined) next.notes = dto.notes?.trim() || null;
         if (dto.isActive !== undefined) next.is_active = dto.isActive;
 
@@ -197,9 +211,9 @@ export class CustomersService {
     return (await trx.selectFrom('organizations').select('country_code').executeTakeFirstOrThrow()).country_code;
   }
 
-  private async defaultCreditLimit(trx: Trx): Promise<number | null> {
-    const org = await trx.selectFrom('organizations').select('default_credit_limit_kobo').executeTakeFirstOrThrow();
-    return org.default_credit_limit_kobo;
+  private async defaultCreditLimit(trx: Trx): Promise<{ limit: number | null; terms: number | null }> {
+    const org = await trx.selectFrom('organizations').select(['default_credit_limit_kobo', 'default_credit_terms_days']).executeTakeFirstOrThrow();
+    return { limit: org.default_credit_limit_kobo, terms: org.default_credit_terms_days };
   }
 
   private async withFriendlyErrors<T>(fn: () => Promise<T>): Promise<T> {
@@ -226,7 +240,7 @@ function phoneNeedle(search: string, countryCallingCode: string): string | null 
   return digits.length > 0 ? digits : null;
 }
 
-function toDto(r: CustomerRow, defaultLimit: number | null): CustomerDto {
+function toDto(r: CustomerRow, defaults: { limit: number | null; terms: number | null }): CustomerDto {
   return {
     id: r.id,
     name: r.name,
@@ -235,7 +249,9 @@ function toDto(r: CustomerRow, defaultLimit: number | null): CustomerDto {
     type: r.type,
     address: r.address,
     creditLimitMinor: r.credit_limit_kobo,
-    effectiveCreditLimitMinor: r.credit_limit_kobo ?? defaultLimit,
+    effectiveCreditLimitMinor: r.credit_limit_kobo ?? defaults.limit,
+    creditTermsDays: r.credit_terms_days,
+    effectiveCreditTermsDays: r.credit_terms_days ?? defaults.terms,
     walletBalanceMinor: r.balance_kobo ?? 0,
     outstandingDebtMinor: Number(r.outstanding_debt ?? 0),
     notes: r.notes,

@@ -16,6 +16,8 @@ export interface PricedProduct {
 
 export interface LineInput {
   productId: string;
+  /** Catalogue entry to price from when selling a pack size ("product:unit"); defaults to productId. */
+  unitKey?: string;
   quantity: number;
   discountMinor?: number;
   /**
@@ -59,8 +61,8 @@ export function priceSale(lines: LineInput[], products: Map<string, PricedProduc
   if (lines.length === 0) throw new PricingError('A sale needs at least one item');
 
   const priced = lines.map((line, i): PricedLine => {
-    const product = products.get(line.productId);
-    if (!product) throw new PricingError(`Product ${line.productId} not found`);
+    const product = products.get(line.unitKey ?? line.productId);
+    if (!product) throw new PricingError(`Product ${line.productId} not found${line.unitKey ? ' in that pack size' : ''}`);
     if (!Number.isInteger(line.quantity) || line.quantity <= 0) throw new PricingError(`Quantity for ${product.name} must be a whole number above zero`);
 
     const catalogPriceMinor = unitPriceFor(product, orderType);

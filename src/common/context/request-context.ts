@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Role } from '../../database/database.types';
+import type { Permission } from '../permissions';
 
 export interface RequestContextData {
   organizationId: string;
   userId: string;
   role: Role;
+  roleId: string;
+  permissions: ReadonlySet<Permission>;
   locationId: string | null;
   sessionId: string;
   requestId: string;

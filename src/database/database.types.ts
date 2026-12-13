@@ -1,7 +1,9 @@
 import type { ColumnType, Generated } from 'kysely';
 
+/** Built-in role types a new staff member can be given by type (custom roles are given by id). */
 export const ROLES = ['owner', 'manager', 'cashier', 'driver'] as const;
-export type Role = (typeof ROLES)[number];
+/** A staff member's role type: one of the built-ins, or a custom role. */
+export type Role = (typeof ROLES)[number] | 'custom';
 
 export type JsonValue =
   | string
@@ -35,6 +37,23 @@ export interface OrganizationsTable {
   enabled_order_types: Generated<OrderType[]>;
   /** Local hour (0-23, in the business's timezone) when the daily digest goes out. */
   daily_digest_hour: Generated<number>;
+  approval_rules: ColumnType<JsonValue, string | undefined, string>;
+  /** Days to pay for credit, unless the customer has their own terms. Null = no due date. */
+  default_credit_terms_days: number | null;
+  order_deposit_percent: Generated<number>;
+  production_stages: Generated<string[]>;
+  costing_method: Generated<CostingMethod>;
+  default_expiry_warning_days: Generated<number>;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  business_type: Generated<BusinessType>;
+  logo_key: string | null;
+  language: Generated<string>;
+  enabled_payment_methods: Generated<SalePaymentMethod[]>;
+  wallet_cash_topups: Generated<boolean>;
+  receipt_settings: ColumnType<JsonValue, string | undefined, string>;
+  required_fields: ColumnType<JsonValue, string | undefined, string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -46,6 +65,7 @@ export interface LocationsTable {
   address: string | null;
   phone: string | null;
   is_active: Generated<boolean>;
+  late_close_buffer_minutes: Generated<number>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -56,7 +76,10 @@ export interface UsersTable {
   full_name: string;
   email: string | null;
   phone: string | null;
+  /** The role's type, kept in step with role_id by the database. */
   role: Role;
+  /** Filled in by the database from `role` when not given. */
+  role_id: ColumnType<string, string | undefined, string>;
   password_hash: string | null;
   pin_hash: string | null;
   default_location_id: string | null;
@@ -78,6 +101,7 @@ export interface AuthSessionsTable {
   expires_at: Timestamp;
   revoked_at: NullableTimestamp;
   replaced_by: string | null;
+  user_agent: string | null;
   created_at: Generated<Date>;
 }
 
@@ -184,6 +208,15 @@ export interface ProductsTable {
   tracks_stock: Generated<boolean>;
   reorder_level: number | null;
   is_active: Generated<boolean>;
+  item_type: Generated<ItemType>;
+  is_sellable: Generated<boolean>;
+  is_purchasable: Generated<boolean>;
+  tracks_batches: Generated<boolean>;
+  expiry_warning_days: number | null;
+  /** Weighted average cost per base unit, minor units (numeric: may hold fractions). */
+  average_cost: ColumnType<string, string | number | undefined, string | number>;
+  purchase_unit_id: string | null;
+  display_unit_id: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -208,6 +241,9 @@ export const STOCK_MOVEMENT_TYPES = [
   'transfer_out',
   'transfer_in',
   'delivery_return',
+  'condition_change',
+  'supplier_return',
+  'job_use',
 ] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 
@@ -225,6 +261,9 @@ export interface StockMovementsTable {
   reference_type: string | null;
   reference_id: string | null;
   created_by: string | null;
+  lot_id: string | null;
+  condition: Generated<StockCondition>;
+  cost_kobo: number | null;
   created_at: Generated<Date>;
 }
 
@@ -240,6 +279,7 @@ export interface CustomersTable {
   type: Generated<CustomerType>;
   address: string | null;
   credit_limit_kobo: number | null;
+  credit_terms_days: number | null;
   notes: string | null;
   is_active: Generated<boolean>;
   created_by: string | null;
@@ -278,9 +318,21 @@ export interface WalletTransactionsTable {
   created_at: Generated<Date>;
 }
 
+export const COSTING_METHODS = ['weighted_average', 'fifo', 'lifo'] as const;
+export type CostingMethod = (typeof COSTING_METHODS)[number];
+export const ITEM_TYPES = ['raw_material', 'intermediate', 'finished', 'resale', 'returnable', 'service'] as const;
+export type ItemType = (typeof ITEM_TYPES)[number];
+export const STOCK_CONDITIONS = ['available', 'damaged', 'quarantine'] as const;
+export type StockCondition = (typeof STOCK_CONDITIONS)[number];
+export const LOT_SOURCES = ['opening', 'purchase', 'adjustment', 'transfer', 'return', 'production', 'legacy'] as const;
+export type LotSource = (typeof LOT_SOURCES)[number];
+
+export const BUSINESS_TYPES = ['water_production', 'pharmacy', 'retail_shop', 'distributor', 'other'] as const;
+export type BusinessType = (typeof BUSINESS_TYPES)[number];
+
 export const ORDER_TYPES = ['walk_in', 'delivery', 'credit', 'pre_order', 'wholesale'] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
-export const SALE_PAYMENT_METHODS = ['cash', 'transfer', 'card', 'wallet', 'credit', 'pay_on_delivery'] as const;
+export const SALE_PAYMENT_METHODS = ['cash', 'transfer', 'card', 'mobile_money', 'wallet', 'credit', 'pay_on_delivery'] as const;
 export type SalePaymentMethod = (typeof SALE_PAYMENT_METHODS)[number];
 
 export interface DocumentCountersTable {
@@ -321,6 +373,12 @@ export interface SalesTable {
   void_approved_by: string | null;
   /** Amount to be collected on delivery or pickup. */
   cod_kobo: Generated<number>;
+  /** Tax added at checkout (part of the total). */
+  tax_kobo: Generated<number>;
+  /** Tax already inside the prices (for receipts and reports). */
+  tax_included_kobo: Generated<number>;
+  /** Cost of goods sold (null for sales made before costing existed). */
+  cost_kobo: number | null;
   fulfilment: 'delivery' | 'pickup' | null;
 }
 
@@ -336,6 +394,9 @@ export interface SaleItemsTable {
   unit_price_kobo: number;
   discount_kobo: Generated<number>;
   line_total_kobo: number;
+  product_unit_id: string | null;
+  unit_factor: Generated<number>;
+  cost_kobo: number | null;
 }
 
 export interface SalePaymentsTable {
@@ -360,6 +421,8 @@ export interface DebtRecordsTable {
   /** Generated by the database from paid_kobo and voided_at. Never written. */
   status: ColumnType<'open' | 'settled' | 'voided', never, never>;
   voided_at: NullableTimestamp;
+  /** 'YYYY-MM-DD', fixed when the credit was given. Null = no due date. */
+  due_date: string | null;
   created_at: Generated<Date>;
 }
 
@@ -540,7 +603,7 @@ export interface JobRunsTable {
 export interface DebtOverdueAlertsTable {
   organization_id: string;
   debt_record_id: string;
-  bucket: 'days31to60' | 'days61to90' | 'days90plus';
+  bucket: 'days31to60' | 'days61to90' | 'days90plus' | 'past_due';
   created_at: Generated<Date>;
 }
 
@@ -563,6 +626,442 @@ export interface ExportsTable {
   started_at: NullableTimestamp;
   finished_at: NullableTimestamp;
   expires_at: NullableTimestamp;
+}
+
+export interface LocationHoursTable {
+  organization_id: string;
+  location_id: string;
+  /** 0 = Sunday … 6 = Saturday */
+  weekday: number;
+  /** 'HH:MM:SS' */
+  opens_at: string;
+  closes_at: string;
+}
+
+export interface BankAccountsTable {
+  id: string;
+  organization_id: string;
+  bank_name: string;
+  bank_code: string | null;
+  account_name: string;
+  account_number: string;
+  all_branches: Generated<boolean>;
+  is_default: Generated<boolean>;
+  is_active: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BankAccountBranchesTable {
+  organization_id: string;
+  bank_account_id: string;
+  location_id: string;
+}
+
+export interface RolesTable {
+  id: string;
+  organization_id: string;
+  name: string;
+  kind: Role;
+  permissions: Generated<string[]>;
+  is_active: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface UserBranchesTable {
+  organization_id: string;
+  user_id: string;
+  location_id: string;
+}
+
+export interface ApprovalsTable {
+  id: string;
+  organization_id: string;
+  action: string;
+  requested_by: string;
+  approver_id: string;
+  context: ColumnType<JsonValue, string | undefined, string>;
+  created_at: Generated<Date>;
+}
+
+export interface CartEventsTable {
+  id: string;
+  organization_id: string;
+  type: 'item_removed' | 'sale_cleared';
+  actor_id: string;
+  register_session_id: string | null;
+  value_kobo: number;
+  items: ColumnType<JsonValue, string | undefined, string>;
+  approval_id: string | null;
+  approval_required: boolean;
+  approved: boolean;
+  occurred_at: Timestamp;
+  created_at: Generated<Date>;
+}
+
+export interface TaxesTable {
+  id: string;
+  organization_id: string;
+  name: string;
+  rate_type: 'percent' | 'fixed';
+  rate_bps: number | null;
+  amount_kobo: number | null;
+  application: 'inclusive' | 'exclusive';
+  scope: Generated<'all' | 'categories' | 'products'>;
+  categories: Generated<string[]>;
+  is_active: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface TaxProductsTable {
+  organization_id: string;
+  tax_id: string;
+  product_id: string;
+}
+
+export interface SaleTaxesTable {
+  id: string;
+  organization_id: string;
+  sale_id: string;
+  tax_id: string;
+  name: string;
+  rate_type: 'percent' | 'fixed';
+  rate_bps: number | null;
+  amount_kobo: number | null;
+  application: 'inclusive' | 'exclusive';
+  taxable_kobo: number;
+  tax_kobo: number;
+}
+
+export interface ProductUnitsTable {
+  id: string;
+  organization_id: string;
+  product_id: string;
+  name: string;
+  factor: number;
+  barcode: string | null;
+  selling_price_kobo: number | null;
+  wholesale_price_kobo: number | null;
+  is_active: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface StockLotsTable {
+  id: string;
+  organization_id: string;
+  product_id: string;
+  location_id: string;
+  batch_number: string | null;
+  /** 'YYYY-MM-DD' */
+  expiry_date: string | null;
+  /** Minor units per base unit (numeric). */
+  unit_cost: ColumnType<string, string | number, never>;
+  received_quantity: number;
+  source: LotSource;
+  origin_lot_id: string | null;
+  supplier_name: string | null;
+  received_at: Generated<Date>;
+  expiry_alerted_at: Date | null;
+}
+
+export interface StockLotLevelsTable {
+  organization_id: string;
+  lot_id: string;
+  condition: StockCondition;
+  quantity: number;
+  updated_at: Generated<Date>;
+}
+
+export interface SuppliersTable {
+  id: string;
+  organization_id: string;
+  name: string;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  bank_name: string | null;
+  account_name: string | null;
+  account_number: string | null;
+  payment_terms_days: number | null;
+  notes: string | null;
+  is_active: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface SupplierProductsTable {
+  organization_id: string;
+  supplier_id: string;
+  product_id: string;
+  supplier_code: string | null;
+  last_unit_cost: ColumnType<string | null, string | number | null | undefined, string | number | null>;
+  last_received_at: Date | null;
+}
+
+export type SupplierTransactionType = 'bill' | 'payment' | 'credit';
+export const SUPPLIER_PAYMENT_METHODS = ['cash', 'transfer', 'card', 'cheque', 'other'] as const;
+export type SupplierPaymentMethod = (typeof SUPPLIER_PAYMENT_METHODS)[number];
+
+export interface SupplierTransactionsTable {
+  id: string;
+  organization_id: string;
+  supplier_id: string;
+  type: SupplierTransactionType;
+  amount_kobo: number;
+  due_date: string | null;
+  method: SupplierPaymentMethod | null;
+  reference: string | null;
+  reference_type: string | null;
+  reference_id: string | null;
+  note: string | null;
+  created_by: string | null;
+  occurred_at: Generated<Date>;
+  created_at: Generated<Date>;
+}
+
+export const PURCHASE_ORDER_STATUSES = ['draft', 'pending_approval', 'approved', 'rejected', 'sent', 'partially_received', 'received', 'closed_short', 'cancelled'] as const;
+export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
+
+export interface PurchaseOrdersTable {
+  id: string;
+  organization_id: string;
+  number: number;
+  supplier_id: string;
+  location_id: string;
+  status: PurchaseOrderStatus;
+  expected_date: string | null;
+  note: string | null;
+  created_by: string;
+  submitted_at: Date | null;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_note: string | null;
+  sent_at: Date | null;
+  closed_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface PurchaseOrderLinesTable {
+  id: string;
+  organization_id: string;
+  purchase_order_id: string;
+  line_no: number;
+  product_id: string;
+  product_unit_id: string | null;
+  unit_name: string;
+  unit_factor: number;
+  quantity: number;
+  unit_price_kobo: number;
+  received_quantity: Generated<number>;
+}
+
+export interface GoodsReceiptsTable {
+  id: string;
+  organization_id: string;
+  number: number;
+  location_id: string;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  purchase_order_id: string | null;
+  invoice_number: string | null;
+  invoice_total_kobo: number | null;
+  opening: Generated<boolean>;
+  status: 'pending_approval' | 'posted' | 'rejected';
+  note: string | null;
+  submitted_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_note: string | null;
+  created_at: Generated<Date>;
+}
+
+export interface GoodsReceiptLinesTable {
+  id: string;
+  organization_id: string;
+  goods_receipt_id: string;
+  line_no: number;
+  product_id: string;
+  product_unit_id: string | null;
+  unit_name: string;
+  unit_factor: number;
+  quantity: number;
+  damaged_quantity: Generated<number>;
+  unit_cost_kobo: number | null;
+  batch_number: string | null;
+  expiry_date: string | null;
+  purchase_order_line_id: string | null;
+}
+
+export interface StockCountsTable {
+  id: string;
+  organization_id: string;
+  number: number;
+  location_id: string;
+  scope: 'all' | 'categories' | 'products';
+  categories: Generated<string[]>;
+  blind: Generated<boolean>;
+  status: 'counting' | 'pending_approval' | 'posted' | 'rejected' | 'cancelled';
+  note: string | null;
+  started_by: string;
+  started_at: Generated<Date>;
+  submitted_at: Date | null;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_note: string | null;
+}
+
+export interface StockCountLinesTable {
+  organization_id: string;
+  stock_count_id: string;
+  product_id: string;
+  expected_at_start: number;
+  counted: number | null;
+  counted_by: string | null;
+  counted_at: Date | null;
+  reason: string | null;
+}
+
+export interface StockTransfersTable {
+  id: string;
+  organization_id: string;
+  number: number;
+  from_location_id: string;
+  to_location_id: string;
+  status: 'pending_approval' | 'in_transit' | 'received' | 'rejected' | 'cancelled';
+  has_differences: Generated<boolean>;
+  note: string | null;
+  created_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_note: string | null;
+  sent_at: Date | null;
+  received_by: string | null;
+  received_at: Date | null;
+  created_at: Generated<Date>;
+}
+
+export interface StockTransferLinesTable {
+  id: string;
+  organization_id: string;
+  stock_transfer_id: string;
+  product_id: string;
+  requested_lot_id: string | null;
+  source_lot_id: string | null;
+  batch_number: string | null;
+  expiry_date: string | null;
+  unit_cost: ColumnType<string | null, string | number | null | undefined, string | number | null>;
+  quantity: number;
+  quantity_received: number | null;
+  difference_reason: string | null;
+}
+
+export type OrderStatusValue = 'quote' | 'confirmed' | 'in_production' | 'ready' | 'delivered' | 'cancelled';
+
+export interface CustomOrdersTable {
+  id: string;
+  organization_id: string;
+  number: number;
+  customer_id: string;
+  location_id: string;
+  status: OrderStatusValue;
+  title: string | null;
+  note: string | null;
+  due_date: string | null;
+  valid_until: string | null;
+  delivery_method: Generated<'pickup' | 'delivery'>;
+  delivery_address: string | null;
+  subtotal_kobo: number;
+  discount_kobo: Generated<number>;
+  tax_kobo: Generated<number>;
+  tax_included_kobo: Generated<number>;
+  total_kobo: number;
+  deposit_required_kobo: Generated<number>;
+  paid_kobo: Generated<number>;
+  created_by: string;
+  confirmed_at: Date | null;
+  ready_at: Date | null;
+  delivered_at: Date | null;
+  delivered_by: string | null;
+  delivery_note: string | null;
+  cancelled_at: Date | null;
+  cancel_reason: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface CustomOrderLinesTable {
+  id: string;
+  organization_id: string;
+  order_id: string;
+  line_no: number;
+  product_id: string | null;
+  description: string;
+  quantity: number;
+  unit_price_kobo: number;
+  discount_kobo: Generated<number>;
+  line_total_kobo: number;
+  breakdown: ColumnType<JsonValue, string | undefined, string>;
+  customisation: string | null;
+}
+
+export interface CustomOrderPaymentsTable {
+  id: string;
+  organization_id: string;
+  order_id: string;
+  type: 'payment' | 'refund';
+  amount_kobo: number;
+  method: 'cash' | 'transfer' | 'card' | 'mobile_money' | 'wallet';
+  reference: string | null;
+  note: string | null;
+  created_by: string | null;
+  occurred_at: Generated<Date>;
+}
+
+export interface CustomOrderStagesTable {
+  id: string;
+  organization_id: string;
+  order_id: string;
+  position: number;
+  name: string;
+  status: Generated<'pending' | 'in_progress' | 'done' | 'skipped'>;
+  assigned_to: string | null;
+  due_date: string | null;
+  note: string | null;
+  started_at: Date | null;
+  completed_at: Date | null;
+}
+
+export interface CustomOrderFilesTable {
+  id: string;
+  organization_id: string;
+  order_id: string;
+  kind: 'artwork' | 'proof' | 'reference' | 'other';
+  filename: string;
+  storage_key: string;
+  content_type: string;
+  size_bytes: number;
+  uploaded_by: string;
+  approved_at: Date | null;
+  approved_by: string | null;
+  approval_note: string | null;
+  created_at: Generated<Date>;
+}
+
+export interface CustomOrderMaterialsTable {
+  id: string;
+  organization_id: string;
+  order_id: string;
+  product_id: string;
+  quantity: number;
+  cost_kobo: number;
+  stock_batch_id: string;
+  created_by: string;
+  created_at: Generated<Date>;
 }
 
 export interface DB {
@@ -600,4 +1099,34 @@ export interface DB {
   job_runs: JobRunsTable;
   debt_overdue_alerts: DebtOverdueAlertsTable;
   exports: ExportsTable;
+  location_hours: LocationHoursTable;
+  bank_accounts: BankAccountsTable;
+  bank_account_branches: BankAccountBranchesTable;
+  roles: RolesTable;
+  user_branches: UserBranchesTable;
+  approvals: ApprovalsTable;
+  cart_events: CartEventsTable;
+  taxes: TaxesTable;
+  tax_products: TaxProductsTable;
+  sale_taxes: SaleTaxesTable;
+  product_units: ProductUnitsTable;
+  stock_lots: StockLotsTable;
+  stock_lot_levels: StockLotLevelsTable;
+  suppliers: SuppliersTable;
+  supplier_products: SupplierProductsTable;
+  supplier_transactions: SupplierTransactionsTable;
+  purchase_orders: PurchaseOrdersTable;
+  purchase_order_lines: PurchaseOrderLinesTable;
+  goods_receipts: GoodsReceiptsTable;
+  goods_receipt_lines: GoodsReceiptLinesTable;
+  stock_counts: StockCountsTable;
+  stock_count_lines: StockCountLinesTable;
+  stock_transfers: StockTransfersTable;
+  stock_transfer_lines: StockTransferLinesTable;
+  custom_orders: CustomOrdersTable;
+  custom_order_lines: CustomOrderLinesTable;
+  custom_order_payments: CustomOrderPaymentsTable;
+  custom_order_stages: CustomOrderStagesTable;
+  custom_order_files: CustomOrderFilesTable;
+  custom_order_materials: CustomOrderMaterialsTable;
 }

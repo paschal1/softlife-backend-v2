@@ -6,6 +6,7 @@ import type { DB, Fulfilment } from '../../database/database.types';
 import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
 import { newConfirmationCode } from './delivery-rules';
+import { PermissionsCache } from '../../auth/permissions-cache.service';
 
 export interface EnqueueInput {
   organizationId: string;
@@ -26,13 +27,16 @@ export interface EnqueueInput {
  */
 @Injectable()
 export class DeliveryQueue {
-  constructor(private readonly events: EventPublisher) {}
+  constructor(
+    private readonly events: EventPublisher,
+    private readonly access: PermissionsCache,
+  ) {}
 
   async enqueue(trx: Transaction<DB>, input: EnqueueInput): Promise<{ deliveryId: string; confirmationCode: string }> {
     if (input.driverId) {
       if (input.fulfilment === 'pickup') throw new BadRequestException('Pickup orders have no driver');
-      const driver = await trx.selectFrom('users').select('role').where('id', '=', input.driverId).where('is_active', '=', true).executeTakeFirst();
-      if (driver?.role !== 'driver') throw new BadRequestException('That user is not an active driver');
+      const driver = await this.access.forUser(input.organizationId, input.driverId);
+      if (!driver?.isActive || !driver.permissions.has('deliveries.drive')) throw new BadRequestException('That person is not an active driver');
     }
 
     const deliveryId = uuidv7();

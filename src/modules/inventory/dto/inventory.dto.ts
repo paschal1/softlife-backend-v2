@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
+  Matches,
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
@@ -18,7 +20,8 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { STOCK_MOVEMENT_TYPES, type StockMovementType } from '../../../database/database.types';
+import { STOCK_CONDITIONS, STOCK_MOVEMENT_TYPES, type StockCondition, type StockMovementType } from '../../../database/database.types';
+import { ManagerApprovalDto } from '../../sales/dto/sales.dto';
 
 const MAX_QTY = 1_000_000;
 
@@ -35,6 +38,18 @@ export class ReceiveItemDto {
   /** What each unit cost, in minor units. Recorded on the movement for margin reporting. */
   @IsOptional() @IsInt() @Min(0) @Max(100_000_000_000)
   unitCostMinor?: number;
+
+  /** Delivered in a pack size (carton). Quantity and cost are then per pack. */
+  @IsOptional() @IsUUID()
+  unitId?: string;
+
+  /** The supplier's batch/lot number, if printed. */
+  @IsOptional() @IsString() @MaxLength(60)
+  batchNumber?: string;
+
+  /** YYYY-MM-DD. Required for items that track batches and expiry. */
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'expiryDate must be YYYY-MM-DD' })
+  expiryDate?: string;
 }
 
 export class ReceiveStockDto {
@@ -54,6 +69,13 @@ export class ReceiveStockDto {
 
   @IsOptional() @IsString() @MaxLength(500)
   note?: string;
+  /** When your role or the approval rules require it, a manager's PIN. */
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
+
+  /** Stock that was already here on go-live day (not a delivery). Doesn't need a supplier. */
+  @IsOptional() @IsBoolean()
+  opening?: boolean;
 }
 
 // ─── Adjust stock ───────────────────────────────────────────────────────────────
@@ -99,6 +121,18 @@ export class AdjustStockDto {
   /** Required. e.g. "20 sachets burst in transit", "Monthly stock count". */
   @IsString() @IsNotEmpty() @MaxLength(300)
   reason!: string;
+  /** When your role or the approval rules require it, a manager's PIN. */
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
+
+  /** Wastage from a particular batch (e.g. the damaged or expired one). */
+  @IsOptional() @IsUUID()
+  batchId?: string;
+
+  /** Wastage from damaged or quarantined stock (write-off). Default: available stock. */
+  @ApiPropertyOptional({ enum: STOCK_CONDITIONS })
+  @IsOptional() @IsIn(STOCK_CONDITIONS)
+  condition?: StockCondition;
 }
 
 // ─── Transfer stock ─────────────────────────────────────────────────────────────
@@ -109,6 +143,14 @@ export class TransferItemDto {
 
   @IsInt() @Min(1) @Max(MAX_QTY)
   quantity!: number;
+
+  /** Transferring in a pack size; quantity is then in packs. */
+  @IsOptional() @IsUUID()
+  unitId?: string;
+
+  /** Send a particular batch; otherwise first-to-expire. */
+  @IsOptional() @IsUUID()
+  batchId?: string;
 }
 
 export class TransferStockDto {
@@ -127,6 +169,9 @@ export class TransferStockDto {
 
   @IsOptional() @IsString() @MaxLength(500)
   note?: string;
+  /** When your role or the approval rules require it, a manager's PIN. */
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
 }
 
 // ─── Queries ────────────────────────────────────────────────────────────────────
@@ -255,4 +300,38 @@ export class StockMovementPageDto {
 
   @ApiProperty({ type: String, nullable: true })
   nextCursor!: string | null;
+}
+
+export class ChangeConditionDto {
+  /** Client-generated UUIDv7: retrying is a safe no-op. */
+  @IsOptional() @IsUUID()
+  id?: string;
+
+  @IsUUID() locationId!: string;
+  @IsUUID() productId!: string;
+
+  /** The batch to move. */
+  @IsUUID() batchId!: string;
+
+  @ApiProperty({ enum: STOCK_CONDITIONS })
+  @IsIn(STOCK_CONDITIONS)
+  from!: StockCondition;
+
+  @ApiProperty({ enum: STOCK_CONDITIONS })
+  @IsIn(STOCK_CONDITIONS)
+  to!: StockCondition;
+
+  /** In base units, or in `unitId` packs. */
+  @IsInt() @Min(1) @Max(10_000_000)
+  quantity!: number;
+
+  @IsOptional() @IsUUID()
+  unitId?: string;
+
+  /** e.g. "Crushed in the store", "Suspected fake, awaiting NAFDAC check", "Checked, fine". */
+  @IsString() @IsNotEmpty() @MaxLength(300)
+  reason!: string;
+
+  @IsOptional() @ValidateNested() @Type(() => ManagerApprovalDto)
+  managerApproval?: ManagerApprovalDto;
 }

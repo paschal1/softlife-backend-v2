@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
-import { ClockInDto, CreateRegisterDto, ListRegistersQueryDto, RegisterSessionReportDto, RegisterStatusDto } from './dto/registers.dto';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { ClockInDto, CreateRegisterDto, ListRegistersQueryDto, RegisterSessionReportDto, RegisterStatusDto, UpdateRegisterDto } from './dto/registers.dto';
 import { RegisterSessionsService } from './register-sessions.service';
 import { RegistersService } from './registers.service';
 
@@ -24,11 +24,23 @@ export class RegistersController {
   }
 
   @Post()
-  @Roles('owner', 'manager')
+  @RequirePermission('registers.manage')
   @ApiOperation({ summary: 'Create a register (till) at a branch' })
   @ApiCreatedResponse({ type: RegisterStatusDto })
   create(@Body() dto: CreateRegisterDto): Promise<RegisterStatusDto> {
     return this.registers.create(dto);
+  }
+
+  @Patch(':registerId')
+  @RequirePermission('registers.manage')
+  @ApiOperation({ summary: 'Rename or deactivate a register', description: 'A register with an open session must run End of Day before it can be deactivated.' })
+  @ApiOkResponse({ type: RegisterStatusDto })
+  update(
+    @CurrentUser() auth: AuthContext,
+    @Param('registerId', ParseUUIDPipe) registerId: string,
+    @Body() dto: UpdateRegisterDto,
+  ): Promise<RegisterStatusDto> {
+    return this.registers.update(auth, registerId, dto);
   }
 
   @Post(':registerId/clock-in')

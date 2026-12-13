@@ -1,11 +1,12 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import type { AuthContext } from '../../auth/auth.types';
 import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { RequestContext } from '../../common/context/request-context';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
-import type { CreateRegisterDto, RegisterStatusDto } from './dto/registers.dto';
+import type { CreateRegisterDto, RegisterStatusDto, UpdateRegisterDto } from './dto/registers.dto';
 
 @Injectable()
 export class RegistersService {
@@ -104,5 +105,46 @@ export class RegistersService {
         lastClosedAt: lastClosedById.get(r.id) ?? null,
       }));
     });
+  }
+
+  async update(auth: AuthContext, id: string, dto: UpdateRegisterDto): Promise<RegisterStatusDto> {
+    try {
+      await this.tenantDb.transaction(async (trx) => {
+        const current = await trx.selectFrom('registers').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+        if (!current) throw new NotFoundException('Register not found');
+        if (dto.isActive === false && current.is_active) {
+          const open = await trx
+            .selectFrom('register_sessions as s')
+            .innerJoin('users as u', 'u.id', 's.user_id')
+            .select('u.full_name')
+            .where('s.register_id', '=', id)
+            .where('s.status', '=', 'open')
+            .executeTakeFirst();
+          if (open) throw new ConflictException(`${current.name} is open by ${open.full_name}. It must run End of Day first.`);
+        }
+        const name = dto.name?.trim();
+        const changes = {
+          ...(name !== undefined && name !== current.name ? { name } : {}),
+          ...(dto.isActive !== undefined && dto.isActive !== current.is_active ? { is_active: dto.isActive } : {}),
+        };
+        if (Object.keys(changes).length === 0) return;
+        await trx.updateTable('registers').set(changes).where('id', '=', id).execute();
+        await this.events.record(trx, {
+          type: EventTypes.RegisterUpdated,
+          aggregateType: 'register',
+          aggregateId: id,
+          locationId: current.location_id,
+          payload: {
+            before: Object.fromEntries(Object.keys(changes).map((k) => [k, (current as Record<string, unknown>)[k]])),
+            after: changes,
+          },
+        });
+      });
+    } catch (err) {
+      if (pgErrorCode(err) === PG_UNIQUE_VIOLATION) throw new ConflictException('A register with this name already exists at this branch');
+      throw err;
+    }
+    const all = await this.listWithStatus();
+    return all.find((r) => r.id === id)!;
   }
 }

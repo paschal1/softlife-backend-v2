@@ -3,7 +3,7 @@ import { sql, Transaction } from 'kysely';
 import type { AuthContext } from '../../auth/auth.types';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { decodeCursor, encodeCursor } from '../../common/pagination';
-import { isSupervisor } from '../../common/roles';
+import { PermissionsCache } from '../../auth/permissions-cache.service';
 import type { DB, DeliveryStatus } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
@@ -36,6 +36,7 @@ export class DeliveriesService {
     private readonly stock: StockLedger,
     private readonly events: EventPublisher,
     private readonly storage: StorageService,
+    private readonly access: PermissionsCache,
   ) {}
 
   // ─── Queue (DEL-01) ────────────────────────────────────────────────────────────
@@ -44,7 +45,7 @@ export class DeliveriesService {
     const limit = query.limit ?? 100;
     const cursor = query.cursor ? decodeCursor(query.cursor, 3) : null;
     const status = query.status ?? 'open';
-    const driverOnly = auth.role === 'driver';
+    const driverOnly = isDriverOnly(auth);
 
     return this.tenantDb.transaction(async (trx) => {
       const rows = await this.baseQuery(trx)
@@ -82,13 +83,11 @@ export class DeliveriesService {
   async assign(auth: AuthContext, id: string, dto: AssignDeliveryDto): Promise<DeliveryDto> {
     return this.tenantDb.transaction(async (trx) => {
       const d = await this.lockFor(trx, id, 'assign');
-      const driver = await trx
-        .selectFrom('users')
-        .select(['role', 'full_name'])
-        .where('id', '=', dto.driverId)
-        .where('is_active', '=', true)
-        .executeTakeFirst();
-      if (driver?.role !== 'driver') throw new BadRequestException('That user is not an active driver');
+      const driver = await trx.selectFrom('users').select(['full_name']).where('id', '=', dto.driverId).executeTakeFirst();
+      const driverAccess = await this.access.forUser(auth.organizationId, dto.driverId);
+      if (!driver || !driverAccess?.isActive || !driverAccess.permissions.has('deliveries.drive')) {
+        throw new BadRequestException('That person is not an active driver');
+      }
 
       await trx
         .updateTable('deliveries')
@@ -134,7 +133,7 @@ export class DeliveriesService {
     const outcome = await this.tenantDb.transaction(async (trx): Promise<Outcome> => {
       const d = await this.lockFor(trx, id, 'confirm');
       if (d.fulfilment === 'delivery') this.assertDriverOrSupervisor(auth, d.driver_id);
-      else if (auth.role === 'driver') throw new ForbiddenException('Pickups are confirmed by shop staff');
+      else if (isDriverOnly(auth)) throw new ForbiddenException('Pickups are confirmed by shop staff');
 
       // Proof: the customer's code, or (managers only) the recipient's name.
       let proof: 'code' | 'recipient_name';
@@ -149,7 +148,7 @@ export class DeliveriesService {
         }
         proof = 'code';
       } else if (dto.receivedByName) {
-        if (!isSupervisor(auth.role)) throw new ForbiddenException('Drivers confirm with the customer\'s delivery code');
+        if (!auth.permissions.has('deliveries.dispatch')) throw new ForbiddenException('Drivers confirm with the customer\'s delivery code');
         proof = 'recipient_name';
       } else {
         throw new BadRequestException('Provide the customer\'s delivery code (or, for managers, the recipient\'s name)');
@@ -290,7 +289,7 @@ export class DeliveriesService {
     const d = await this.tenantDb.transaction((trx) =>
       trx.selectFrom('deliveries').select(['signature_key', 'driver_id']).where('id', '=', id).executeTakeFirst(),
     );
-    if (!d || (!isSupervisor(auth.role) && d.driver_id !== auth.userId)) throw new NotFoundException('Delivery not found');
+    if (!d || (!auth.permissions.has('deliveries.dispatch') && d.driver_id !== auth.userId)) throw new NotFoundException('Delivery not found');
     if (!d.signature_key) throw new NotFoundException('No signature was captured for this delivery');
     return this.storage.downloadUrl(d.signature_key, `delivery-${id}-signature.png`);
   }
@@ -314,7 +313,7 @@ export class DeliveriesService {
         .where('c.method', '=', 'cash')
         .where('c.remittance_id', 'is', null)
         .where('d.fulfilment', '=', 'delivery')
-        .$if(!isSupervisor(auth.role), (qb) => qb.where('c.collected_by', '=', auth.userId))
+        .$if(!auth.permissions.has('deliveries.dispatch'), (qb) => qb.where('c.collected_by', '=', auth.userId))
         .groupBy(['c.collected_by', 'u.full_name'])
         .orderBy('total', 'desc')
         .execute();
@@ -416,7 +415,7 @@ export class DeliveriesService {
   }
 
   private assertDriverOrSupervisor(auth: AuthContext, driverId: string | null): void {
-    if (!isSupervisor(auth.role) && auth.userId !== driverId) {
+    if (!auth.permissions.has('deliveries.dispatch') && auth.userId !== driverId) {
       throw new ForbiddenException('Only the assigned driver or a manager can do this');
     }
   }
@@ -443,7 +442,7 @@ export class DeliveriesService {
 
   private async load(trx: Trx, auth: AuthContext, id: string): Promise<DeliveryDto> {
     const row = await this.baseQuery(trx).where('d.id', '=', id).executeTakeFirst();
-    if (!row || (auth.role === 'driver' && row.driver_id !== auth.userId)) throw new NotFoundException('Delivery not found');
+    if (!row || (isDriverOnly(auth) && row.driver_id !== auth.userId)) throw new NotFoundException('Delivery not found');
     return (await this.hydrate(trx, auth, [row]))[0]!;
   }
 
@@ -471,7 +470,7 @@ export class DeliveriesService {
         .where('r.delivery_id', 'in', ids)
         .execute(),
     ]);
-    const hideCode = auth.role === 'driver';
+    const hideCode = isDriverOnly(auth);
 
     return rows.map((d) => ({
       id: d.id,
@@ -560,4 +559,9 @@ function decodeSignature(input: string): Buffer {
     throw new BadRequestException('Signature must be a PNG image');
   }
   return bytes;
+}
+
+/** Drivers who don't also dispatch: they see only their own drops, and never the codes. */
+function isDriverOnly(auth: AuthContext): boolean {
+  return auth.permissions.has('deliveries.drive') && !auth.permissions.has('deliveries.dispatch');
 }

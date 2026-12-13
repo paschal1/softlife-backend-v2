@@ -36,7 +36,8 @@ export class SessionService {
   ) {}
 
   /** `db` must be a connection allowed to write this organization's auth_sessions. */
-  async issue(db: Kysely<DB>, user: SessionUser, kind: SessionKind, familyId?: string): Promise<AuthTokens & { sessionId: string }> {
+  /** userAgent: the app/browser description, shown under "Where I'm signed in". */
+  async issue(db: Kysely<DB>, user: SessionUser, kind: SessionKind, familyId?: string, userAgent?: string | null): Promise<AuthTokens & { sessionId: string }> {
     const sessionId = uuidv7();
     const secret = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + this.refreshTtlMs(kind));
@@ -51,6 +52,7 @@ export class SessionService {
         kind,
         token_hash: hashRefreshSecret(secret),
         expires_at: expiresAt,
+        user_agent: userAgent?.slice(0, 300) ?? null,
       })
       .execute();
 

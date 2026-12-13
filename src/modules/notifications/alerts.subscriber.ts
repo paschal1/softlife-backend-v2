@@ -26,7 +26,9 @@ export class AlertsSubscriber {
       const { currency } = await trx.selectFrom('organizations').select('currency').executeTakeFirstOrThrow();
       const draft = draftForEvent(event, name, currency)!;
       // Whoever did it already knows; tell the other supervisors.
-      const recipients = (await this.notifications.supervisors(trx)).filter((id) => id !== event.actorId);
+      // Approval requests go to people who can approve; everything else to the supervisors.
+      const audience = draft.kind === 'approval_requested' ? await this.notifications.approvers(trx) : await this.notifications.supervisors(trx);
+      const recipients = audience.filter((id) => id !== event.actorId);
       await this.notifications.create(trx, { organizationId: event.organizationId, userIds: recipients, draft, sourceKey: `event:${event.id}` });
     });
   }

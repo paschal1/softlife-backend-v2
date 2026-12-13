@@ -5,7 +5,8 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthModule } from './auth/auth.module';
 import { AuditApiModule } from './modules/audit/audit-api.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
-import { RolesGuard } from './auth/guards/roles.guard';
+import { ModuleGuard } from './auth/guards/module.guard';
+import { PermissionsGuard } from './auth/guards/permissions.guard';
 import { RequestContextInterceptor } from './auth/request-context.interceptor';
 import { type Env, validateEnv } from './config/env';
 import { DatabaseModule } from './database/database.module';
@@ -13,6 +14,15 @@ import { EventsModule } from './events/events.module';
 import { HealthController } from './health/health.controller';
 import { FilesController } from './storage/files.controller';
 import { StorageModule } from './storage/storage.module';
+import { SettingsCoreModule } from './modules/settings/settings-core.module';
+import { SettingsModule } from './modules/settings/settings.module';
+import { ApprovalsCoreModule } from './modules/approvals/approvals-core.module';
+import { ApprovalsModule } from './modules/approvals/approvals.module';
+import { RolesModule } from './modules/roles/roles.module';
+import { SuppliersModule } from './modules/suppliers/suppliers.module';
+import { ProcurementModule } from './modules/procurement/procurement.module';
+import { StockControlModule } from './modules/stock-control/stock-control.module';
+import { OrdersModule } from './modules/orders/orders.module';
 import { LocationsModule } from './modules/locations/locations.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { DebtsModule } from './modules/debts/debts.module';
@@ -43,6 +53,8 @@ import { UsersModule } from './modules/users/users.module';
     DatabaseModule,
     EventsModule,
     StorageModule,
+    SettingsCoreModule,
+    ApprovalsCoreModule,
     AuthModule,
     OrganizationsModule,
     LocationsModule,
@@ -59,12 +71,20 @@ import { UsersModule } from './modules/users/users.module';
     NotificationsModule,
     InsightsModule,
     AuditApiModule,
+    SettingsModule,
+    ApprovalsModule,
+    RolesModule,
+    SuppliersModule,
+    ProcurementModule,
+    StockControlModule,
+    OrdersModule,
   ],
   controllers: [HealthController, FilesController],
   providers: [
-    // Order matters: authenticate, then authorize, then enter the tenant context.
+    // Order matters: authenticate, then authorize (permission, then module), then enter the tenant context.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
-    { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_GUARD, useClass: ModuleGuard },
     { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor },
   ],
 })

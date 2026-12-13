@@ -1,4 +1,5 @@
 import { formatAmount as amountIn, formatMoney } from '../../common/money';
+import type { ReceiptSettings } from '../settings/policies';
 
 /**
  * Receipt rendering: plain text for thermal printers, HTML for screens and WhatsApp links.
@@ -29,12 +30,26 @@ export interface ReceiptData {
   delivery: { fulfilment: 'delivery' | 'pickup'; address: string | null; date: string; code: string | null; codMinor: number } | null;
   status: 'completed' | 'voided';
   voidReason: string | null;
+  /** What the owner chose to show (Settings > Receipt). */
+  settings: ReceiptSettings;
+  /** For the HTML receipt only: the logo as a data: URL, when shown. */
+  logoDataUri: string | null;
+  /** Taxes charged: added ones are part of the total; included ones are shown for information. */
+  taxes: { label: string; amountMinor: number; inclusive: boolean }[];
+  /** When the credit balance is due (YYYY-MM-DD). */
+  creditDueDate: string | null;
+  /** Where to pay by transfer; shown only when money is still due. */
+  bankAccount: { bankName: string; accountName: string; accountNumber: string } | null;
 }
+
+/** Money still to pay after this receipt: credit, or due on delivery/collection. */
+const stillDue = (r: ReceiptData) => r.creditMinor + (r.delivery?.codMinor ?? 0);
 
 const METHOD_LABELS: Record<string, string> = {
   cash: 'Cash',
   transfer: 'Transfer',
   card: 'POS/Card',
+  mobile_money: 'Mobile money',
   wallet: 'Wallet',
   credit: 'Credit (owed)',
   pay_on_delivery: 'Pay on delivery',
@@ -82,16 +97,17 @@ export function renderText(r: ReceiptData, width: 32 | 48 = 32): string {
   };
   const rule = '-'.repeat(width);
 
+  const s = r.settings;
   if (r.status === 'voided') lines.push(center('*** VOID ***'));
-  lines.push(center(r.businessName.toUpperCase()));
+  if (s.showBusinessName) lines.push(center(r.businessName.toUpperCase()));
   lines.push(center(r.branchName));
-  if (r.branchAddress) lines.push(...wrap(r.branchAddress, width).map(center));
-  if (r.branchPhone) lines.push(center(`Tel: ${r.branchPhone}`));
+  if (s.showBranchAddress && r.branchAddress) lines.push(...wrap(r.branchAddress, width).map(center));
+  if (s.showBranchPhone && r.branchPhone) lines.push(center(`Tel: ${r.branchPhone}`));
   lines.push(rule);
-  lines.push(pair(`Receipt #${r.saleNumber}`, ORDER_LABELS[r.orderType] ?? r.orderType));
+  lines.push(s.showOrderType ? pair(`Receipt #${r.saleNumber}`, ORDER_LABELS[r.orderType] ?? r.orderType) : `Receipt #${r.saleNumber}`);
   lines.push(formatWhen(r.occurredAt, r.timezone));
-  lines.push(`Served by: ${r.cashierName} (${r.registerName})`.slice(0, width));
-  if (r.customerName) lines.push(`Customer: ${r.customerName}`.slice(0, width));
+  if (s.showCashier) lines.push(`Served by: ${r.cashierName} (${r.registerName})`.slice(0, width));
+  if (s.showCustomer && r.customerName) lines.push(`Customer: ${r.customerName}`.slice(0, width));
   lines.push(rule);
 
   for (const item of r.items) {
@@ -105,14 +121,23 @@ export function renderText(r: ReceiptData, width: 32 | 48 = 32): string {
     lines.push(pair('Subtotal', formatAmount(r.subtotalMinor)));
     lines.push(pair('Discount', `-${formatAmount(r.discountMinor)}`));
   }
+  for (const t of r.taxes.filter((t) => !t.inclusive)) lines.push(pair(t.label, formatAmount(t.amountMinor)));
   lines.push(pair(`TOTAL (${r.currency})`, formatAmount(r.totalMinor)));
+  for (const t of r.taxes.filter((t) => t.inclusive)) lines.push(pair(`  Includes ${t.label}`, formatAmount(t.amountMinor)));
   for (const p of r.payments) {
     lines.push(pair(METHOD_LABELS[p.method] ?? p.method, formatAmount(p.amountMinor)));
-    if (p.tenderedMinor !== null) lines.push(pair('  Tendered', formatAmount(p.tenderedMinor)));
-    if (p.reference) lines.push(`  Ref: ${p.reference}`.slice(0, width));
+    if (s.showTenderedAndChange && p.tenderedMinor !== null) lines.push(pair('  Tendered', formatAmount(p.tenderedMinor)));
+    if (s.showTransferReference && p.reference) lines.push(`  Ref: ${p.reference}`.slice(0, width));
   }
-  if (r.changeMinor > 0) lines.push(pair('Change', formatAmount(r.changeMinor)));
+  if (s.showTenderedAndChange && r.changeMinor > 0) lines.push(pair('Change', formatAmount(r.changeMinor)));
   if (r.creditMinor > 0) lines.push(pair('Balance owed', formatAmount(r.creditMinor)));
+  if (r.creditMinor > 0 && r.creditDueDate) lines.push(pair('  Due by', r.creditDueDate));
+  if (s.showBankAccount && r.bankAccount && stillDue(r) > 0) {
+    lines.push('Pay by transfer to:');
+    lines.push(`  ${r.bankAccount.bankName}`.slice(0, width));
+    lines.push(`  ${r.bankAccount.accountNumber}`.slice(0, width));
+    lines.push(`  ${r.bankAccount.accountName}`.slice(0, width));
+  }
 
   if (r.delivery) {
     const pickup = r.delivery.fulfilment === 'pickup';
@@ -129,7 +154,7 @@ export function renderText(r: ReceiptData, width: 32 | 48 = 32): string {
     lines.push(...wrap(`VOIDED: ${r.voidReason}`, width));
   }
   lines.push(rule);
-  lines.push(center('Thank you for your patronage!'));
+  for (const line of s.footer.split('\n').filter((l) => l.trim())) lines.push(...wrap(line, width).map(center));
   lines.push(center('Powered by SoftLife'));
   return lines.join('\n') + '\n';
 }
@@ -158,6 +183,7 @@ export function escapeHtml(s: string): string {
 /** A self-contained, mobile-friendly receipt page (opens from a WhatsApp link, prints on A4 or 80mm). */
 export function renderHtml(r: ReceiptData): string {
   const e = escapeHtml;
+  const st = r.settings;
   const money = (minor: number) => formatMoney(minor, r.currency);
   const itemRows = r.items
     .map(
@@ -168,8 +194,8 @@ export function renderHtml(r: ReceiptData): string {
     .join('');
   const paymentRows = r.payments
     .map(
-      (p) => `<tr><td>${e(METHOD_LABELS[p.method] ?? p.method)}${p.reference ? `<div class="sub">Ref: ${e(p.reference)}</div>` : ''}${
-        p.tenderedMinor !== null ? `<div class="sub">Tendered ${money(p.tenderedMinor)}</div>` : ''
+      (p) => `<tr><td>${e(METHOD_LABELS[p.method] ?? p.method)}${st.showTransferReference && p.reference ? `<div class="sub">Ref: ${e(p.reference)}</div>` : ''}${
+        st.showTenderedAndChange && p.tenderedMinor !== null ? `<div class="sub">Tendered ${money(p.tenderedMinor)}</div>` : ''
       }</td><td class="num">${money(p.amountMinor)}</td></tr>`,
     )
     .join('');
@@ -194,23 +220,27 @@ export function renderHtml(r: ReceiptData): string {
   .void { color:#b3261e; border:2px solid #b3261e; border-radius:8px; text-align:center; font-weight:700; padding:6px; margin-bottom:12px; }
   .code { margin-top:12px; padding:10px; border:1px dashed var(--accent); border-radius:8px; text-align:center; }
   .code b { font-size:22px; letter-spacing:4px; color:var(--accent); }
+  .logo { max-height:64px; max-width:160px; margin-bottom:8px; }
   .foot { margin-top:16px; text-align:center; color:var(--muted); font-size:12px; }
   .foot b { color:var(--accent); }
   @media print { body { background:#fff; } .receipt { border:none; margin:0; max-width:none; } }
 </style></head>
 <body><main class="receipt">
   ${r.status === 'voided' ? `<div class="void">VOIDED${r.voidReason ? ` — ${e(r.voidReason)}` : ''}</div>` : ''}
-  <h1>${e(r.businessName)}</h1>
-  <div class="center muted">${e(r.branchName)}${r.branchAddress ? ` · ${e(r.branchAddress)}` : ''}${r.branchPhone ? ` · ${e(r.branchPhone)}` : ''}</div>
-  <div class="meta"><span>Receipt #${r.saleNumber}</span><span>${e(ORDER_LABELS[r.orderType] ?? r.orderType)}</span></div>
-  <div class="muted">${e(formatWhen(r.occurredAt, r.timezone))} · ${e(r.cashierName)} · ${e(r.registerName)}</div>
-  ${r.customerName ? `<div class="muted">Customer: ${e(r.customerName)}</div>` : ''}
+  ${st.showLogo && r.logoDataUri ? `<div class="center"><img class="logo" src="${e(r.logoDataUri)}" alt=""></div>` : ''}
+  ${st.showBusinessName ? `<h1>${e(r.businessName)}</h1>` : ''}
+  <div class="center muted">${e(r.branchName)}${st.showBranchAddress && r.branchAddress ? ` · ${e(r.branchAddress)}` : ''}${st.showBranchPhone && r.branchPhone ? ` · ${e(r.branchPhone)}` : ''}</div>
+  <div class="meta"><span>Receipt #${r.saleNumber}</span><span>${st.showOrderType ? e(ORDER_LABELS[r.orderType] ?? r.orderType) : ''}</span></div>
+  <div class="muted">${e(formatWhen(r.occurredAt, r.timezone))}${st.showCashier ? ` · ${e(r.cashierName)} · ${e(r.registerName)}` : ''}</div>
+  ${st.showCustomer && r.customerName ? `<div class="muted">Customer: ${e(r.customerName)}</div>` : ''}
   <table style="margin-top:12px">${itemRows}
     ${r.discountMinor > 0 ? `<tr><td>Subtotal</td><td class="num">${money(r.subtotalMinor)}</td></tr><tr><td>Discount</td><td class="num">−${money(r.discountMinor)}</td></tr>` : ''}
+    ${r.taxes.filter((t) => !t.inclusive).map((t) => `<tr><td>${e(t.label)}</td><td class="num">${money(t.amountMinor)}</td></tr>`).join('')}
     <tr class="total"><td>Total</td><td class="num">${money(r.totalMinor)}</td></tr>
+    ${r.taxes.filter((t) => t.inclusive).map((t) => `<tr><td class="sub">Includes ${e(t.label)}</td><td class="num sub">${money(t.amountMinor)}</td></tr>`).join('')}
     ${paymentRows}
-    ${r.changeMinor > 0 ? `<tr><td>Change</td><td class="num">${money(r.changeMinor)}</td></tr>` : ''}
-    ${r.creditMinor > 0 ? `<tr><td><b>Balance owed</b></td><td class="num"><b>${money(r.creditMinor)}</b></td></tr>` : ''}
+    ${st.showTenderedAndChange && r.changeMinor > 0 ? `<tr><td>Change</td><td class="num">${money(r.changeMinor)}</td></tr>` : ''}
+    ${r.creditMinor > 0 ? `<tr><td><b>Balance owed</b>${r.creditDueDate ? `<div class="sub">Due by ${e(r.creditDueDate)}</div>` : ''}</td><td class="num"><b>${money(r.creditMinor)}</b></td></tr>` : ''}
   </table>
   ${
     r.delivery
@@ -223,6 +253,11 @@ export function renderHtml(r: ReceiptData): string {
         }`
       : ''
   }
-  <div class="foot">Thank you for your patronage!<br>Powered by <b>SoftLife</b></div>
+  ${
+    st.showBankAccount && r.bankAccount && stillDue(r) > 0
+      ? `<div class="code">Pay by transfer<div class="sub">${e(r.bankAccount.bankName)}</div><b>${e(r.bankAccount.accountNumber)}</b><div class="sub">${e(r.bankAccount.accountName)}</div></div>`
+      : ''
+  }
+  <div class="foot">${st.footer.split('\n').filter((l) => l.trim()).map(e).join('<br>')}${st.footer.trim() ? '<br>' : ''}Powered by <b>SoftLife</b></div>
 </main></body></html>`;
 }

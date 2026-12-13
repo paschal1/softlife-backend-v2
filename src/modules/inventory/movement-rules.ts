@@ -1,7 +1,7 @@
 import type { StockMovementType } from '../../database/database.types';
 
 const INBOUND: ReadonlySet<StockMovementType> = new Set(['opening', 'purchase', 'sale_reversal', 'transfer_in', 'delivery_return']);
-const OUTBOUND: ReadonlySet<StockMovementType> = new Set(['sale', 'wastage', 'transfer_out']);
+const OUTBOUND: ReadonlySet<StockMovementType> = new Set(['sale', 'wastage', 'transfer_out', 'supplier_return', 'job_use']);
 
 /** Mirrors the database CHECK so bad input fails with a clear message instead of a constraint error. */
 export function directionError(type: StockMovementType, delta: number): string | null {

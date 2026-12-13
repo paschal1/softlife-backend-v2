@@ -47,6 +47,10 @@ export class CreateCustomerDto {
   @IsOptional() @IsInt() @Min(0) @Max(MAX_MINOR)
   creditLimitMinor?: number;
 
+  /** Days they have to pay credit. Needs credit.limits. Omit to use the business default. */
+  @IsOptional() @IsInt() @Min(0) @Max(3650)
+  creditTermsDays?: number;
+
   @IsOptional() @IsString() @MaxLength(1000)
   notes?: string;
 }
@@ -78,6 +82,11 @@ export class UpdateCustomerDto {
   @ApiProperty({ type: Number, nullable: true, required: false })
   @IsOptional() @IsInt() @Min(0) @Max(MAX_MINOR)
   creditLimitMinor?: number | null;
+
+  /** Null to fall back to the business default. Needs credit.limits. */
+  @ApiProperty({ type: Number, nullable: true, required: false })
+  @IsOptional() @IsInt() @Min(0) @Max(3650)
+  creditTermsDays?: number | null;
 
   @ApiProperty({ type: String, nullable: true, required: false })
   @IsOptional() @IsString() @MaxLength(1000)
@@ -131,6 +140,13 @@ export class CustomerDto {
   /** The limit that actually applies: own limit, else the business default. Null = unlimited. */
   @ApiProperty({ type: Number, nullable: true })
   effectiveCreditLimitMinor!: number | null;
+
+  @ApiProperty({ type: Number, nullable: true })
+  creditTermsDays!: number | null;
+
+  /** The terms that apply: own, else the business default. Null = no due date. */
+  @ApiProperty({ type: Number, nullable: true })
+  effectiveCreditTermsDays!: number | null;
 
   /** Shown at checkout (WAL-02). */
   walletBalanceMinor!: number;

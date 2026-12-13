@@ -9,6 +9,8 @@ import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
 import { WalletLedger } from '../customers/wallet-ledger.service';
 import { RegisterSessionsService } from '../registers/register-sessions.service';
+import { OrgPolicies } from '../settings/org-policies.service';
+import { daysBetween, localParts } from '../../jobs/local-time';
 import { addToTotals, ageInDays, AGING_BUCKETS, allocateRepayment, AllocationError, bucketFor, emptyTotals } from './aging';
 import type {
   AgingQueryDto,
@@ -30,10 +32,13 @@ export class DebtsService {
     private readonly registers: RegisterSessionsService,
     private readonly wallets: WalletLedger,
     private readonly events: EventPublisher,
+    private readonly policies: OrgPolicies,
   ) {}
 
   /** DEBT-04: record a full or partial repayment; oldest debts are cleared first. */
   async recordRepayment(auth: AuthContext, customerId: string, dto: RecordRepaymentDto): Promise<RepaymentResultDto> {
+    const policy = await this.policies.get(auth.organizationId);
+    if (!policy.paymentMethods.has(dto.method)) throw new BadRequestException(`${dto.method} payments are switched off for this business`);
     try {
       return await this.tenantDb.transaction(async (trx) => {
         if (dto.id) {
@@ -165,17 +170,21 @@ export class DebtsService {
       const rows = await trx
         .selectFrom('debt_records as d')
         .innerJoin('sales as s', 's.id', 'd.sale_id')
-        .select(['d.id', 'd.sale_id', 's.number', 'd.amount_kobo', 'd.paid_kobo', 'd.status', 'd.created_at'])
+        .select(['d.id', 'd.sale_id', 's.number', 'd.amount_kobo', 'd.paid_kobo', 'd.status', 'd.created_at', 'd.due_date'])
         .where('d.customer_id', '=', customerId)
         .$if(status === 'open', (qb) => qb.where('d.status', '=', 'open'))
         .orderBy('d.created_at')
         .execute();
 
+      const today = await this.today(trx);
       const aging = emptyTotals();
+      let overdueMinor = 0;
       const debts = rows.map((d) => {
         const outstandingMinor = d.status === 'open' ? d.amount_kobo - d.paid_kobo : 0;
         const ageDays = ageInDays(d.created_at, asOf);
         if (outstandingMinor > 0) addToTotals(aging, outstandingMinor, d.created_at, asOf);
+        const daysOverdue = outstandingMinor > 0 && d.due_date ? Math.max(0, daysBetween(d.due_date, today)) : 0;
+        if (daysOverdue > 0) overdueMinor += outstandingMinor;
         return {
           id: d.id,
           saleId: d.sale_id,
@@ -187,10 +196,12 @@ export class DebtsService {
           createdAt: d.created_at,
           ageDays,
           bucket: bucketFor(ageDays),
+          dueDate: d.due_date,
+          daysOverdue,
         };
       });
 
-      return { customerId, customerName: customer.name, outstandingMinor: aging.totalMinor, aging, debts };
+      return { customerId, customerName: customer.name, outstandingMinor: aging.totalMinor, overdueMinor, aging, debts };
     });
   }
 
@@ -199,21 +210,29 @@ export class DebtsService {
     const asOf = query.asOf ? new Date(query.asOf) : new Date();
     const minBucketIndex = query.minBucket ? AGING_BUCKETS.indexOf(query.minBucket) : 0;
 
-    const rows = await this.tenantDb.transaction((trx) =>
-      trx
+    const { rows, today } = await this.tenantDb.transaction(async (trx) => ({
+      today: query.asOf ? localParts(asOf, await this.timezone(trx)).date : await this.today(trx),
+      rows: await trx
         .selectFrom('debt_records as d')
         .innerJoin('customers as c', 'c.id', 'd.customer_id')
-        .select(['d.customer_id', 'c.name', 'c.phone', 'd.amount_kobo', 'd.paid_kobo', 'd.created_at'])
+        .select(['d.customer_id', 'c.name', 'c.phone', 'd.amount_kobo', 'd.paid_kobo', 'd.created_at', 'd.due_date'])
         .where('d.status', '=', 'open')
         .where('d.created_at', '<=', asOf)
         .execute(),
-    );
+    }));
 
-    const byCustomer = new Map<string, { name: string; phone: string | null; totals: ReturnType<typeof emptyTotals>; count: number; oldestDays: number }>();
+    const byCustomer = new Map<string, { name: string; phone: string | null; totals: ReturnType<typeof emptyTotals>; count: number; oldestDays: number; overdue: number; mostOverdue: number }>();
     const totals = emptyTotals();
+    let overdueMinor = 0;
     for (const r of rows) {
       const outstanding = r.amount_kobo - r.paid_kobo;
-      const entry = byCustomer.get(r.customer_id) ?? { name: r.name, phone: r.phone, totals: emptyTotals(), count: 0, oldestDays: 0 };
+      const entry = byCustomer.get(r.customer_id) ?? { name: r.name, phone: r.phone, totals: emptyTotals(), count: 0, oldestDays: 0, overdue: 0, mostOverdue: 0 };
+      const daysOverdue = r.due_date ? Math.max(0, daysBetween(r.due_date, today)) : 0;
+      if (daysOverdue > 0) {
+        entry.overdue += outstanding;
+        overdueMinor += outstanding;
+      }
+      entry.mostOverdue = Math.max(entry.mostOverdue, daysOverdue);
       addToTotals(entry.totals, outstanding, r.created_at, asOf);
       addToTotals(totals, outstanding, r.created_at, asOf);
       entry.count += 1;
@@ -228,12 +247,14 @@ export class DebtsService {
         phone: e.phone,
         openDebts: e.count,
         oldestDays: e.oldestDays,
+        overdueMinor: e.overdue,
+        mostDaysOverdue: e.mostOverdue,
         ...e.totals,
       }))
       .filter((c) => AGING_BUCKETS.indexOf(bucketFor(c.oldestDays)) >= minBucketIndex)
-      .sort((a, b) => b.oldestDays - a.oldestDays || b.totalMinor - a.totalMinor);
+      .sort((a, b) => b.mostDaysOverdue - a.mostDaysOverdue || b.oldestDays - a.oldestDays || b.totalMinor - a.totalMinor);
 
-    return { asOf, totals, customers };
+    return { asOf, totals, overdueMinor, customers };
   }
 
   async repayments(customerId: string, query: RepaymentsQueryDto): Promise<RepaymentPageDto> {
@@ -292,6 +313,15 @@ export class DebtsService {
       createdAt: r.created_at,
       allocations: allocations.map((a) => ({ debtRecordId: a.debt_record_id, saleId: a.sale_id, saleNumber: a.number, amountMinor: a.amount_kobo })),
     };
+  }
+
+  private async timezone(trx: Trx): Promise<string> {
+    return (await trx.selectFrom('organizations').select('timezone').executeTakeFirstOrThrow()).timezone;
+  }
+
+  /** Today in the business's own calendar. */
+  private async today(trx: Trx): Promise<string> {
+    return localParts(new Date(), await this.timezone(trx)).date;
   }
 
   private async outstanding(trx: Trx, customerId: string): Promise<number> {

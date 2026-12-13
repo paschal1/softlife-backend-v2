@@ -4,12 +4,12 @@ import type { AuthContext } from '../../auth/auth.types';
 import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgErrorCode } from '../../common/db/pg-errors';
 import { uuidv7 } from '../../common/ids/uuidv7';
 import { decodeCursor, encodeCursor, likeEscape } from '../../common/pagination';
-import { isSupervisor } from '../../common/roles';
-import type { DB, JsonValue, ProductsTable } from '../../database/database.types';
+import type { DB, JsonValue, ProductsTable, ProductUnitsTable } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { EventPublisher } from '../../events/event-publisher.service';
 import { EventTypes } from '../../events/event-types';
 import { StockLedger } from '../inventory/stock-ledger.service';
+import { TYPE_DEFAULTS } from './item-types';
 import type {
   CreateProductDto,
   ListProductsQueryDto,
@@ -17,12 +17,16 @@ import type {
   ProductDto,
   ProductPageDto,
   UpdateProductDto,
+  PackSizeInputDto,
+  UpdatePackSizeDto,
 } from './dto/products.dto';
 
 type Trx = Transaction<DB>;
 type ProductRow = Selectable<ProductsTable>;
 
 const UNIQUE_MESSAGES: Record<string, string> = {
+  product_units_name_uidx: 'This product already has a pack size with that name',
+  product_units_barcode_uidx: 'Another pack size already uses this barcode',
   products_org_name_uidx: 'A product with this name already exists',
   products_org_sku_uidx: 'Another product already uses this SKU',
   products_org_barcode_uidx: 'Another product already uses this barcode',
@@ -40,6 +44,13 @@ const TRACKED_FIELDS = [
   ['costPriceMinor', 'cost_price_kobo'],
   ['reorderLevel', 'reorder_level'],
   ['isActive', 'is_active'],
+  ['itemType', 'item_type'],
+  ['isSellable', 'is_sellable'],
+  ['isPurchasable', 'is_purchasable'],
+  ['tracksBatches', 'tracks_batches'],
+  ['expiryWarningDays', 'expiry_warning_days'],
+  ['purchaseUnitId', 'purchase_unit_id'],
+  ['displayUnitId', 'display_unit_id'],
 ] as const;
 
 @Injectable()
@@ -51,7 +62,17 @@ export class ProductsService {
   ) {}
 
   async create(auth: AuthContext, dto: CreateProductDto): Promise<ProductDetailDto> {
-    const tracksStock = dto.tracksStock ?? true;
+    const itemType = dto.itemType ?? 'resale';
+    const defaults = TYPE_DEFAULTS[itemType];
+    const tracksStock = dto.tracksStock ?? defaults.tracksStock;
+    const tracksBatches = dto.tracksBatches ?? false;
+    if (tracksBatches && !tracksStock) throw new BadRequestException('Only items that track stock can track batches');
+    if (tracksBatches && dto.openingStock?.some((o) => !o.expiryDate)) {
+      throw new BadRequestException('This item tracks expiry: give each opening stock line an expiry date');
+    }
+    const purchasePacks = dto.packSizes?.filter((u) => u.isPurchaseUnit) ?? [];
+    const displayPacks = dto.packSizes?.filter((u) => u.isDisplayUnit) ?? [];
+    if (purchasePacks.length > 1 || displayPacks.length > 1) throw new BadRequestException('Only one pack size can be the purchase unit, and one the display unit');
     if (!tracksStock && dto.openingStock?.length) {
       throw new BadRequestException('Opening stock only applies to products that track stock');
     }
@@ -79,9 +100,43 @@ export class ProductsService {
             cost_price_kobo: dto.costPriceMinor ?? 0,
             tracks_stock: tracksStock,
             reorder_level: dto.reorderLevel ?? null,
+            item_type: itemType,
+            is_sellable: dto.isSellable ?? defaults.sellable,
+            is_purchasable: dto.isPurchasable ?? defaults.purchasable,
+            tracks_batches: tracksBatches,
+            expiry_warning_days: dto.expiryWarningDays ?? null,
+            average_cost: dto.costPriceMinor ?? 0,
           })
           .returningAll()
           .executeTakeFirstOrThrow();
+
+        if (dto.packSizes?.length) {
+          const packs = dto.packSizes.map((u) => ({ ...u, id: uuidv7() }));
+          await trx
+            .insertInto('product_units')
+            .values(
+              packs.map((u) => ({
+                id: u.id,
+                organization_id: auth.organizationId,
+                product_id: id,
+                name: u.name.trim(),
+                factor: u.factor,
+                barcode: clean(u.barcode),
+                selling_price_kobo: u.sellingPriceMinor ?? null,
+                wholesale_price_kobo: u.wholesalePriceMinor ?? null,
+              })),
+            )
+            .execute();
+          const purchase = packs.find((u) => u.isPurchaseUnit);
+          const display = packs.find((u) => u.isDisplayUnit);
+          if (purchase || display) {
+            await trx
+              .updateTable('products')
+              .set({ purchase_unit_id: purchase?.id ?? null, display_unit_id: display?.id ?? null })
+              .where('id', '=', id)
+              .execute();
+          }
+        }
 
         await this.events.record(trx, {
           type: EventTypes.ProductCreated,
@@ -99,6 +154,7 @@ export class ProductsService {
               type: 'opening' as const,
               quantityDelta: o.quantity,
               unitCostMinor: dto.costPriceMinor ?? null,
+              lot: { batchNumber: o.batchNumber ?? null, expiryDate: o.expiryDate ?? null },
             })),
             { organizationId: auth.organizationId, actorId: auth.userId, batchId: uuidv7() },
           );
@@ -114,6 +170,14 @@ export class ProductsService {
       this.tenantDb.transaction(async (trx) => {
         const current = await trx.selectFrom('products').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
         if (!current) throw new NotFoundException('Product not found');
+        for (const unitId of [dto.purchaseUnitId, dto.displayUnitId]) {
+          if (!unitId) continue;
+          const unit = await trx.selectFrom('product_units').select('product_id').where('id', '=', unitId).executeTakeFirst();
+          if (unit?.product_id !== id) throw new BadRequestException("That pack size doesn't belong to this product");
+        }
+        if (dto.tracksBatches === true && !(dto.tracksStock ?? current.tracks_stock)) {
+          throw new BadRequestException('Only items that track stock can track batches');
+        }
 
         const changes: Partial<ProductRow> = {};
         const before: Record<string, JsonValue> = {};
@@ -157,7 +221,14 @@ export class ProductsService {
         .selectFrom('products')
         .selectAll()
         .$if(query.includeInactive !== 'true', (qb) => qb.where('is_active', '=', true))
-        .$if(!!query.barcode, (qb) => qb.where('barcode', '=', query.barcode!.trim()))
+        .$if(!!query.barcode, (qb) =>
+          qb.where((eb) =>
+            eb.or([
+              eb('barcode', '=', query.barcode!.trim()),
+              eb('id', 'in', eb.selectFrom('product_units').select('product_id').where('barcode', '=', query.barcode!.trim()).where('is_active', '=', true)),
+            ]),
+          ),
+        )
         .$if(!!query.category, (qb) => qb.where('category', '=', query.category!))
         .$if(pattern !== null, (qb) =>
           qb.where((eb) => eb.or([eb('name', 'ilike', pattern!), eb('sku', 'ilike', pattern!), eb('barcode', '=', search!)])),
@@ -172,8 +243,13 @@ export class ProductsService {
       const stock = query.locationId ? await this.stockAt(trx, query.locationId, page.map((p) => p.id)) : null;
       const last = page[page.length - 1];
 
+      const packs = await this.packsFor(trx, page.map((p) => p.id));
+      const scanned = query.barcode ? packs.find((u) => u.barcode === query.barcode!.trim()) : undefined;
       return {
-        items: page.map((p) => toDto(p, auth, stock ? (p.tracks_stock ? (stock.get(p.id) ?? 0) : null) : null)),
+        items: page.map((p) => ({
+          ...toDto(p, auth, stock ? (p.tracks_stock ? (stock.get(p.id) ?? 0) : null) : null, packs.filter((u) => u.product_id === p.id)),
+          ...(scanned?.product_id === p.id ? { scannedPackSizeId: scanned.id } : {}),
+        })),
         nextCursor: rows.length > limit && last ? encodeCursor([last.name, last.id]) : null,
       };
     });
@@ -212,9 +288,82 @@ export class ProductsService {
       : [];
 
     return {
-      ...toDto(product, auth, null),
+      ...toDto(product, auth, null, await this.packsFor(trx, [id])),
       stockByLocation: stockByLocation.map((s) => ({ locationId: s.locationId, locationName: s.locationName, quantity: s.quantity ?? 0 })),
     };
+  }
+
+  // ─── Pack sizes ─────────────────────────────────────────────────────────────────
+
+  async addPackSize(auth: AuthContext, productId: string, dto: PackSizeInputDto): Promise<ProductDetailDto> {
+    return this.withFriendlyErrors(() =>
+      this.tenantDb.transaction(async (trx) => {
+        const product = await trx.selectFrom('products').select(['id', 'name']).where('id', '=', productId).executeTakeFirst();
+        if (!product) throw new NotFoundException('Product not found');
+        const id = uuidv7();
+        await trx
+          .insertInto('product_units')
+          .values({
+            id,
+            organization_id: auth.organizationId,
+            product_id: productId,
+            name: dto.name.trim(),
+            factor: dto.factor,
+            barcode: clean(dto.barcode),
+            selling_price_kobo: dto.sellingPriceMinor ?? null,
+            wholesale_price_kobo: dto.wholesalePriceMinor ?? null,
+          })
+          .execute();
+        if (dto.isPurchaseUnit || dto.isDisplayUnit) {
+          await trx
+            .updateTable('products')
+            .set({ ...(dto.isPurchaseUnit ? { purchase_unit_id: id } : {}), ...(dto.isDisplayUnit ? { display_unit_id: id } : {}) })
+            .where('id', '=', productId)
+            .execute();
+        }
+        await this.events.record(trx, {
+          type: EventTypes.ProductUpdated,
+          aggregateType: 'product',
+          aggregateId: productId,
+          payload: { before: {}, after: { packSize: `${dto.name.trim()} = ${dto.factor}`, packPriceMinor: dto.sellingPriceMinor ?? null } },
+        });
+        return this.detail(trx, auth, productId);
+      }),
+    );
+  }
+
+  async updatePackSize(auth: AuthContext, productId: string, unitId: string, dto: UpdatePackSizeDto): Promise<ProductDetailDto> {
+    return this.withFriendlyErrors(() =>
+      this.tenantDb.transaction(async (trx) => {
+        const unit = await trx.selectFrom('product_units').selectAll().where('id', '=', unitId).where('product_id', '=', productId).executeTakeFirst();
+        if (!unit) throw new NotFoundException('Pack size not found');
+        const changes = {
+          ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+          ...(dto.barcode !== undefined ? { barcode: clean(dto.barcode) } : {}),
+          ...(dto.sellingPriceMinor !== undefined ? { selling_price_kobo: dto.sellingPriceMinor } : {}),
+          ...(dto.wholesalePriceMinor !== undefined ? { wholesale_price_kobo: dto.wholesalePriceMinor } : {}),
+          ...(dto.isActive !== undefined ? { is_active: dto.isActive } : {}),
+        };
+        if (Object.keys(changes).length) {
+          await trx.updateTable('product_units').set(changes).where('id', '=', unitId).execute();
+          await this.events.record(trx, {
+            type: EventTypes.ProductUpdated,
+            aggregateType: 'product',
+            aggregateId: productId,
+            payload: {
+              before: { packSize: unit.name, packPriceMinor: unit.selling_price_kobo, packActive: unit.is_active },
+              after: { packSize: changes.name ?? unit.name, packPriceMinor: changes.selling_price_kobo ?? unit.selling_price_kobo, packActive: changes.is_active ?? unit.is_active },
+            },
+          });
+        }
+        return this.detail(trx, auth, productId);
+      }),
+    );
+  }
+
+  private async packsFor(trx: Trx, productIds: string[]): Promise<PackRow[]> {
+    if (productIds.length === 0) return [];
+    return trx.selectFrom('product_units').selectAll().where('product_id', 'in', productIds).orderBy('factor').execute();
   }
 
   private async stockAt(trx: Trx, locationId: string, productIds: string[]): Promise<Map<string, number>> {
@@ -249,7 +398,7 @@ function clean(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function toDto(p: ProductRow, auth: AuthContext, stockQuantity: number | null): ProductDto {
+function toDto(p: ProductRow, auth: AuthContext, stockQuantity: number | null, packs: PackRow[]): ProductDto {
   return {
     id: p.id,
     name: p.name,
@@ -259,15 +408,34 @@ function toDto(p: ProductRow, auth: AuthContext, stockQuantity: number | null): 
     unit: p.unit,
     sellingPriceMinor: p.selling_price_kobo,
     wholesalePriceMinor: p.wholesale_price_kobo,
-    costPriceMinor: isSupervisor(auth.role) ? p.cost_price_kobo : null,
+    costPriceMinor: auth.permissions.has('costs.view') ? p.cost_price_kobo : null,
     tracksStock: p.tracks_stock,
     reorderLevel: p.reorder_level,
     isActive: p.is_active,
     createdAt: p.created_at,
     updatedAt: p.updated_at,
     stockQuantity,
+    itemType: p.item_type,
+    isSellable: p.is_sellable,
+    isPurchasable: p.is_purchasable,
+    tracksBatches: p.tracks_batches,
+    expiryWarningDays: p.expiry_warning_days,
+    averageCostMinor: auth.permissions.has('costs.view') ? Math.round(Number(p.average_cost) * 100) / 100 : null,
+    packSizes: packs.map((u) => ({
+      id: u.id,
+      name: u.name,
+      factor: u.factor,
+      barcode: u.barcode,
+      sellingPriceMinor: u.selling_price_kobo,
+      wholesalePriceMinor: u.wholesale_price_kobo,
+      isActive: u.is_active,
+    })),
+    purchaseUnitId: p.purchase_unit_id,
+    displayUnitId: p.display_unit_id,
   };
 }
+
+type PackRow = Selectable<ProductUnitsTable>;
 
 function snapshot(p: ProductRow): { [key: string]: JsonValue } {
   return {

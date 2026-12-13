@@ -15,6 +15,16 @@ class SalesSummaryDto {
   count!: number;
   totalMinor!: number;
   voidedCount!: number;
+  /** Tax charged on completed sales (added and included). */
+  taxMinor!: number;
+
+  /** Cost of goods sold. Null for roles that may not see costs, or before costing began. */
+  @ApiProperty({ type: Number, nullable: true })
+  costMinor!: number | null;
+
+  /** Sales excluding tax, minus cost. Same visibility as costMinor. */
+  @ApiProperty({ type: Number, nullable: true })
+  grossProfitMinor!: number | null;
   /** e.g. { cash: 1000000, transfer: 845000 } */
   @ApiProperty({ type: Object })
   byMethod!: Record<string, number>;
@@ -56,6 +66,12 @@ class StockSummaryDto {
   lowCount!: number;
   @ApiProperty({ type: [LowItemDto] })
   lowItems!: LowItemDto[];
+
+  /** Batches with stock inside their expiry warning window. */
+  expiringBatches!: number;
+
+  /** Batches past expiry still holding stock. */
+  expiredBatches!: number;
 }
 
 class DeliveriesSummaryDto {

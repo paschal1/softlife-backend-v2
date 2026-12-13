@@ -43,3 +43,21 @@ export class MeDto {
   @ApiProperty({ type: String, nullable: true })
   defaultLocationId!: string | null;
 }
+
+export class DeviceSessionDto {
+  id!: string;
+
+  @ApiProperty({ enum: ['password', 'pin'] })
+  kind!: 'password' | 'pin';
+
+  @ApiProperty({ type: String, nullable: true })
+  device!: string | null;
+
+  signedInAt!: Date;
+  lastActiveAt!: Date;
+  current!: boolean;
+}
+
+export class SignedOutCountDto {
+  signedOut!: number;
+}

@@ -3,12 +3,12 @@ import { formatMoney } from '../../common/money';
 /** Everything in the daily summary (INS-01) — the digest message and the dashboard API share it. */
 export interface DailySummary {
   date: string;
-  sales: { count: number; totalMinor: number; voidedCount: number; byMethod: Record<string, number> };
+  sales: { count: number; totalMinor: number; voidedCount: number; byMethod: Record<string, number>; taxMinor: number; costMinor: number | null; grossProfitMinor: number | null };
   topProducts: { productId: string; name: string; quantity: number; revenueMinor: number }[];
   registers: { flaggedClosings: number; netVarianceMinor: number; stillOpen: { registerName: string; staffName: string; openedAt: Date }[] };
   debt: { newCreditMinor: number; repaidMinor: number; outstandingMinor: number; over90DaysMinor: number };
   wallets: { toppedUpMinor: number };
-  stock: { lowCount: number; lowItems: { name: string; quantity: number }[] };
+  stock: { lowCount: number; lowItems: { name: string; quantity: number }[]; expiringBatches: number; expiredBatches: number };
   deliveries: { delivered: number; pending: number; failed: number; cashWithDriversMinor: number };
 }
 
@@ -43,6 +43,8 @@ export function formatDigest(s: DailySummary, businessName: string, currency: st
     lines.push(`Owed to you: ${n(s.debt.outstandingMinor)}.`);
   }
   if (s.wallets.toppedUpMinor > 0) lines.push(`Wallet top-ups ${n(s.wallets.toppedUpMinor)}.`);
+  if (s.stock.expiredBatches > 0) lines.push(`⚠ ${s.stock.expiredBatches} batch${s.stock.expiredBatches === 1 ? '' : 'es'} expired and still on the shelf: remove and write off.`);
+  if (s.stock.expiringBatches > 0) lines.push(`${s.stock.expiringBatches} batch${s.stock.expiringBatches === 1 ? '' : 'es'} expiring soon.`);
   if (s.stock.lowCount > 0) {
     lines.push(`Low stock: ${s.stock.lowItems.slice(0, 3).map((i) => `${i.name} (${i.quantity})`).join(', ')}${s.stock.lowCount > 3 ? ` +${s.stock.lowCount - 3} more` : ''}.`);
   }

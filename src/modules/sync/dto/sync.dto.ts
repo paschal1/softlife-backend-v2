@@ -25,8 +25,10 @@ import { ConfirmDeliveryDto } from '../../deliveries/dto/deliveries.dto';
 import { ProductDto } from '../../products/dto/products.dto';
 import { CloseSessionDto, CreateCashMovementDto } from '../../registers/dto/registers.dto';
 import { CreateSaleDto, SaleItemInputDto } from '../../sales/dto/sales.dto';
+import { CartEventDto } from '../../approvals/dto/approvals.dto';
 
 export const SYNC_OPERATION_TYPES = [
+  'cart.event',
   'register.clock_in',
   'register.cash_movement',
   'register.close',
@@ -83,6 +85,8 @@ export class SyncPushDto {
 
 // Payload shapes (validated per operation type) ─────────────────────────────────
 
+export class SyncCartEventPayload extends CartEventDto {}
+
 export class SyncClockInPayload {
   @IsUUID() registerId!: string;
   @IsUUID() sessionId!: string;
@@ -91,10 +95,13 @@ export class SyncClockInPayload {
 
 export class SyncCashMovementPayload extends CreateCashMovementDto {
   @IsUUID() sessionId!: string;
+  /** Who approved at the till, when the rules required it (PINs are never synced). */
+  @IsOptional() @IsUUID() approvedById?: string;
 }
 
 export class SyncClosePayload extends CloseSessionDto {
   @IsUUID() sessionId!: string;
+  @IsOptional() @IsUUID() approvedById?: string;
 }
 
 export class SyncCustomerPayload extends CreateCustomerDto {}
@@ -103,6 +110,11 @@ export class SyncSaleItemDto extends SaleItemInputDto {
   /** What the till actually charged per unit, from its cached catalogue. */
   @IsInt() @Min(0) @Max(100_000_000_000)
   unitPriceMinor!: number;
+}
+
+export class SyncTaxLineDto {
+  @IsUUID() taxId!: string;
+  @IsInt() @Min(0) @Max(100_000_000_000) taxMinor!: number;
 }
 
 export class SyncSalePayload extends CreateSaleDto {
@@ -117,6 +129,11 @@ export class SyncSalePayload extends CreateSaleDto {
   /** Owner/manager who approved a discount or credit override at the till. */
   @IsOptional() @IsUUID()
   approvedById?: string;
+
+  /** Tax the till charged, per tax (from its downloaded tax settings). */
+  @IsOptional() @IsArray() @ArrayMaxSize(20)
+  @ValidateNested({ each: true }) @Type(() => SyncTaxLineDto)
+  taxLines?: SyncTaxLineDto[];
 }
 
 export class SyncTopUpPayload extends TopUpWalletDto {
@@ -196,6 +213,9 @@ export class SyncCustomerDto {
   @ApiProperty({ type: Number, nullable: true })
   creditLimitMinor!: number | null;
 
+  @ApiProperty({ type: Number, nullable: true })
+  creditTermsDays!: number | null;
+
   isActive!: boolean;
   updatedAt!: Date;
 }
@@ -219,6 +239,14 @@ export class SyncStockLevelDto {
 export class SyncUserDto {
   id!: string;
   fullName!: string;
+  roleId!: string;
+  roleName!: string;
+  /** Effective permissions: lets the till decide offline who may approve what. */
+  @ApiProperty({ type: [String] })
+  permissions!: string[];
+  /** Branches this person may work at; empty = all. */
+  @ApiProperty({ type: [String] })
+  branchIds!: string[];
 
   @ApiProperty({ enum: ROLES })
   role!: Role;
@@ -246,6 +274,38 @@ export class SyncSettingsDto {
 
   @ApiProperty({ type: Number, nullable: true })
   defaultCreditLimitMinor!: number | null;
+
+  countryCode!: string;
+
+  /** Payment buttons to show. */
+  @ApiProperty({ type: [String] })
+  enabledPaymentMethods!: string[];
+
+  /** Modules switched on (sales, registers and audit are always on). */
+  @ApiProperty({ type: [String] })
+  enabledModules!: string[];
+
+  walletCashTopUps!: boolean;
+
+  @ApiProperty({ type: Object, description: 'Settings > Required fields' })
+  requiredFields!: Record<string, boolean>;
+
+  @ApiProperty({ type: Object, description: 'Settings > Receipt, for printing offline' })
+  receipt!: Record<string, unknown>;
+
+  @ApiProperty({ type: Number, nullable: true })
+  defaultCreditTermsDays!: number | null;
+
+  /** Active taxes, with scope, so the till charges exactly what the server would. */
+  @ApiProperty({ type: [Object] })
+  taxes!: { id: string; name: string; rateType: string; rateBps: number | null; amountMinor: number | null; application: string; scope: string; categories: string[]; productIds: string[] }[];
+
+  @ApiProperty({ type: Object, description: 'Settings > Approval rules' })
+  approvalRules!: Record<string, unknown>;
+
+  /** Active accounts customers pay into by transfer. */
+  @ApiProperty({ type: [Object] })
+  bankAccounts!: { id: string; bankName: string; accountName: string; accountNumber: string; allBranches: boolean; branchIds: string[]; isDefault: boolean }[];
 }
 
 export class SyncPullDto {

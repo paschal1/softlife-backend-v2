@@ -1,8 +1,9 @@
+import { RequiresModule } from '../../auth/decorators/requires-module.decorator';
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
 import { DebtsService } from './debts.service';
 import {
   AgingQueryDto,
@@ -17,6 +18,7 @@ import {
 
 @ApiTags('Debts & repayments')
 @ApiBearerAuth()
+@RequiresModule('credit')
 @Controller('customers/:customerId/debts')
 export class CustomerDebtsController {
   constructor(private readonly debts: DebtsService) {}
@@ -54,12 +56,13 @@ export class CustomerDebtsController {
 
 @ApiTags('Debts & repayments')
 @ApiBearerAuth()
+@RequiresModule('credit')
 @Controller('debts')
 export class DebtsReportController {
   constructor(private readonly debts: DebtsService) {}
 
   @Get('aging')
-  @Roles('owner', 'manager')
+  @RequirePermission('debts.view')
   @ApiOperation({
     summary: 'Debt aging report (DEBT-03)',
     description: 'Everyone who owes, split into 0–30, 31–60, 61–90 and 90+ day buckets. Oldest debt first, so you chase the right customers first.',

@@ -60,3 +60,20 @@ export class PinLoginDto {
   @Matches(PIN_PATTERN, { message: 'pin must be 4 to 6 digits' })
   pin!: string;
 }
+
+export class ChangePasswordDto {
+  @IsString() @IsNotEmpty() @MaxLength(128)
+  currentPassword!: string;
+
+  @IsString() @MinLength(8) @MaxLength(128)
+  newPassword!: string;
+}
+
+export class ChangePinDto {
+  /** Required when a PIN is already set. */
+  @IsOptional() @Matches(PIN_PATTERN, { message: 'currentPin must be 4 to 6 digits' })
+  currentPin?: string;
+
+  @Matches(PIN_PATTERN, { message: 'newPin must be 4 to 6 digits' })
+  newPin!: string;
+}

@@ -9,7 +9,7 @@ import type { Env } from './config/env';
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   // Offline sync batches and delivery signatures exceed Express's 100 KB default.
-  app.useBodyParser('json', { limit: '2mb' });
+  app.useBodyParser('json', { limit: '10mb' });
   const config = app.get<ConfigService<Env, true>>(ConfigService);
 
   app.setGlobalPrefix('api/v1');

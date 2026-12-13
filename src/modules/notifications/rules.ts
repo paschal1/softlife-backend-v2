@@ -14,6 +14,13 @@ export const NOTIFICATION_KINDS = [
   'debt_overdue',
   'daily_digest',
   'export_ready',
+  'till_left_open',
+  'cart_unapproved',
+  'stock_expiring',
+  'approval_requested',
+  'transfer_short',
+  'order_ready',
+  'order_payment',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -35,6 +42,13 @@ const FLAG_TEXT: Record<string, string> = {
   credit_limit_exceeded: 'over the credit limit',
   unapproved_discount: 'discount without manager approval',
   unapproved_credit_limit: 'credit override without manager approval',
+  unapproved_credit_over_limit: 'credit override without manager approval',
+  unapproved_below_cost: 'sold below cost without manager approval',
+  payment_method_disabled: 'a payment method that is switched off',
+  missing_customer: 'no customer attached',
+  discount_without_note: 'a discount without a note',
+  sold_expired_stock: 'expired stock sold',
+  tax_differs_from_settings: 'tax different from the current settings',
 };
 
 /**
@@ -114,6 +128,51 @@ export function draftForEvent(event: DomainEvent, name: NameLookup, currency: st
         title: `Offline sale #${String(p.number)} needs a look`,
         body: `Recorded by ${name(event.actorId)} while offline: ${flags.map((f) => FLAG_TEXT[f] ?? f.replace(/_/g, ' ')).join(', ')}.`,
         data: { saleId: event.aggregateId },
+      };
+    }
+
+    case 'approval.requested':
+      return {
+        kind: 'approval_requested',
+        severity: 'info',
+        title: `Waiting for approval: ${String(p.title ?? 'a submission')}`,
+        body: `${name(event.actorId)} submitted it${typeof p.valueMinor === 'number' && p.valueMinor ? ` (${money(p.valueMinor)})` : ''}. Open the approval queue to decide.`,
+        data: { kind: p.kind, id: event.aggregateId },
+      };
+
+    case 'custom_order.changed':
+      if (p.change === 'ready') {
+        return { kind: 'order_ready', severity: 'info', title: `Order #${String(p.number)} is ready`, body: `${String(p.customerName)}${p.title ? `: ${String(p.title)}` : ''}. Tell the customer and take the balance.`, data: { orderId: event.aggregateId } };
+      }
+      if (p.change === 'confirmed' && p.depositWaived) {
+        return { kind: 'order_payment', severity: 'warning', title: `Order #${String(p.number)} started without its deposit`, body: `${String(p.customerName)}, ${money(p.totalMinor)} job. ${name(event.actorId)} waived the deposit.`, data: { orderId: event.aggregateId } };
+      }
+      if (p.change === 'delivered' && Number(p.balanceLeftMinor) > 0) {
+        return { kind: 'order_payment', severity: 'warning', title: `Order #${String(p.number)} handed over with ${money(p.balanceLeftMinor)} owing`, body: `${String(p.customerName)}. ${name(event.actorId)} handed it over before it was paid in full.`, data: { orderId: event.aggregateId } };
+      }
+      return null;
+
+    case 'transfer.changed':
+      if (p.change !== 'received_short') return null;
+      return {
+        kind: 'transfer_short',
+        severity: 'warning',
+        title: `Transfer #${String(p.number)} arrived short`,
+        body: `${String(p.from)} → ${String(p.to)}: ${money(p.missingValueMinor)} of stock didn't arrive. See the transfer for reasons.`,
+        data: { transferId: event.aggregateId },
+      };
+
+    case 'cart.item_removed':
+    case 'cart.sale_cleared': {
+      const cleared = event.type === 'cart.sale_cleared';
+      // Unapproved when approval was required, or any sale with value cleared without a manager.
+      if (p.approved || !(p.approvalRequired || (cleared && Number(p.valueMinor) > 0))) return null;
+      return {
+        kind: 'cart_unapproved',
+        severity: 'warning',
+        title: cleared ? `${name(event.actorId)} cleared a ${money(p.valueMinor)} sale` : `${name(event.actorId)} removed ${money(p.valueMinor)} of items`,
+        body: p.approvalRequired ? 'No manager approved it, though your approval rules require one.' : 'No manager approved it. Check the till if this is unusual.',
+        data: { cartEventId: event.aggregateId, registerSessionId: p.registerSessionId },
       };
     }
 

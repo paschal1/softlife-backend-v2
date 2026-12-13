@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ITEM_TYPES, type ItemType } from '../../../database/database.types';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -23,8 +24,65 @@ export class OpeningStockDto {
   @IsUUID()
   locationId!: string;
 
+  /** YYYY-MM-DD; required when the product tracks batches. */
+  @IsOptional() @IsString() @MaxLength(10)
+  expiryDate?: string;
+
+  @IsOptional() @IsString() @MaxLength(60)
+  batchNumber?: string;
+
   @IsInt() @Min(1) @Max(1_000_000)
   quantity!: number;
+}
+
+export class PackSizeInputDto {
+  /** e.g. "strip", "pack", "carton". */
+  @IsString() @IsNotEmpty() @MaxLength(40)
+  name!: string;
+
+  /** How many BASE units are in one, e.g. 10 tablets in a strip. */
+  @IsInt() @Min(2) @Max(1_000_000)
+  factor!: number;
+
+  @IsOptional() @IsString() @MaxLength(64)
+  barcode?: string;
+
+  /** Price when sold in this size. Omit if it isn't sold this way. */
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  sellingPriceMinor?: number;
+
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR)
+  wholesalePriceMinor?: number;
+
+  /** The size suppliers deliver in. */
+  @IsOptional() @IsBoolean()
+  isPurchaseUnit?: boolean;
+
+  /** The size stock is shown in on screens. */
+  @IsOptional() @IsBoolean()
+  isDisplayUnit?: boolean;
+}
+
+export class UpdatePackSizeDto {
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(40) name?: string;
+  @ApiProperty({ type: String, nullable: true, required: false })
+  @IsOptional() @IsString() @MaxLength(64) barcode?: string | null;
+  @ApiProperty({ type: Number, nullable: true, required: false })
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR) sellingPriceMinor?: number | null;
+  @ApiProperty({ type: Number, nullable: true, required: false })
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_PRICE_MINOR) wholesalePriceMinor?: number | null;
+  /** The number in a pack can't change once set (past stock depends on it): add a new size and deactivate this one. */
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+export class PackSizeDto {
+  id!: string;
+  name!: string;
+  factor!: number;
+  @ApiProperty({ type: String, nullable: true }) barcode!: string | null;
+  @ApiProperty({ type: Number, nullable: true }) sellingPriceMinor!: number | null;
+  @ApiProperty({ type: Number, nullable: true }) wholesalePriceMinor!: number | null;
+  isActive!: boolean;
 }
 
 export class CreateProductDto {
@@ -75,6 +133,32 @@ export class CreateProductDto {
   @IsOptional() @IsArray() @ArrayMaxSize(50)
   @ValidateNested({ each: true }) @Type(() => OpeningStockDto)
   openingStock?: OpeningStockDto[];
+
+  /** Decides where the item appears; pre-sets the switches below. Default: resale. */
+  @ApiPropertyOptional({ enum: ITEM_TYPES })
+  @IsOptional() @IsIn(ITEM_TYPES)
+  itemType?: ItemType;
+
+  /** Sold at the till. Default from the type. */
+  @IsOptional() @IsBoolean()
+  isSellable?: boolean;
+
+  /** Bought from suppliers. Default from the type. */
+  @IsOptional() @IsBoolean()
+  isPurchasable?: boolean;
+
+  /** Track batches and expiry dates (sold first-to-expire). */
+  @IsOptional() @IsBoolean()
+  tracksBatches?: boolean;
+
+  /** Warn this many days before expiry. Default: the business setting. */
+  @IsOptional() @IsInt() @Min(1) @Max(730)
+  expiryWarningDays?: number;
+
+  /** Pack sizes built from the base unit (`unit`). */
+  @IsOptional() @IsArray() @ArrayMaxSize(10)
+  @ValidateNested({ each: true }) @Type(() => PackSizeInputDto)
+  packSizes?: PackSizeInputDto[];
 }
 
 /**
@@ -89,6 +173,11 @@ export class UpdateProductDto {
   @ApiProperty({ type: String, nullable: true, required: false })
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(60)
   sku?: string | null;
+
+
+  @ApiProperty({ type: Boolean, nullable: true, required: false })
+  @IsOptional() @IsBoolean()
+  tracksStock?: boolean; // cannot be changed once set
 
   @ApiProperty({ type: String, nullable: true, required: false })
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(60)
@@ -122,6 +211,27 @@ export class UpdateProductDto {
   @ValidateIf((o: UpdateProductDto) => o.isActive !== undefined)
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({ enum: ITEM_TYPES })
+  @IsOptional() @IsIn(ITEM_TYPES)
+  itemType?: ItemType;
+
+  @IsOptional() @IsBoolean() isSellable?: boolean;
+  @IsOptional() @IsBoolean() isPurchasable?: boolean;
+  @IsOptional() @IsBoolean() tracksBatches?: boolean;
+
+  @ApiProperty({ type: Number, nullable: true, required: false })
+  @IsOptional() @IsInt() @Min(1) @Max(730)
+  expiryWarningDays?: number | null;
+
+  /** A pack size of this product, or null for the base unit. */
+  @ApiProperty({ type: String, nullable: true, required: false })
+  @IsOptional() @IsUUID()
+  purchaseUnitId?: string | null;
+
+  @ApiProperty({ type: String, nullable: true, required: false })
+  @IsOptional() @IsUUID()
+  displayUnitId?: string | null;
 }
 
 export class ListProductsQueryDto {
@@ -187,6 +297,32 @@ export class ProductDto {
   /** Stock at the requested locationId; null when no locationId was given or stock isn't tracked. */
   @ApiProperty({ type: Number, nullable: true })
   stockQuantity!: number | null;
+
+  @ApiProperty({ enum: ITEM_TYPES })
+  itemType!: ItemType;
+  isSellable!: boolean;
+  isPurchasable!: boolean;
+  tracksBatches!: boolean;
+
+  @ApiProperty({ type: Number, nullable: true })
+  expiryWarningDays!: number | null;
+
+  /** Weighted average cost per base unit. Null for roles that may not see costs. */
+  @ApiProperty({ type: Number, nullable: true })
+  averageCostMinor!: number | null;
+
+  @ApiProperty({ type: [PackSizeDto] })
+  packSizes!: PackSizeDto[];
+
+  @ApiProperty({ type: String, nullable: true })
+  purchaseUnitId!: string | null;
+
+  @ApiProperty({ type: String, nullable: true })
+  displayUnitId!: string | null;
+
+  /** When found by scanning a pack size's barcode: that pack size. */
+  @ApiProperty({ type: String, nullable: true, required: false })
+  scannedPackSizeId?: string | null;
 }
 
 export class ProductStockAtLocationDto {

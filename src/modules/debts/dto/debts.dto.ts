@@ -82,6 +82,13 @@ export class DebtDto {
   createdAt!: Date;
   ageDays!: number;
 
+  /** YYYY-MM-DD, fixed when the credit was given. Null = no due date. */
+  @ApiProperty({ type: String, nullable: true })
+  dueDate!: string | null;
+
+  /** Days past the due date; 0 when not yet due or settled. */
+  daysOverdue!: number;
+
   @ApiProperty({ enum: AGING_BUCKETS })
   bucket!: AgingBucket;
 }
@@ -90,6 +97,8 @@ export class CustomerDebtsDto {
   customerId!: string;
   customerName!: string;
   outstandingMinor!: number;
+  /** Part of what is owed that is past its due date. */
+  overdueMinor!: number;
   aging!: AgingTotalsDto;
 
   @ApiProperty({ type: [DebtDto] })
@@ -153,13 +162,17 @@ export class AgingCustomerDto extends AgingTotalsDto {
 
   openDebts!: number;
   oldestDays!: number;
+  overdueMinor!: number;
+  /** The most days any of their debts is past due. */
+  mostDaysOverdue!: number;
 }
 
 export class AgingReportDto {
   asOf!: Date;
   totals!: AgingTotalsDto;
+  overdueMinor!: number;
 
-  /** Most urgent first: oldest debt, then largest amount. */
+  /** Most urgent first: most days overdue, then oldest debt, then largest amount. */
   @ApiProperty({ type: [AgingCustomerDto] })
   customers!: AgingCustomerDto[];
 }

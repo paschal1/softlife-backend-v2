@@ -4,7 +4,9 @@ import { validate, ValidationError } from 'class-validator';
 import { sql, Transaction } from 'kysely';
 import type { AuthContext } from '../../auth/auth.types';
 import { RequestContext } from '../../common/context/request-context';
-import { isSupervisor } from '../../common/roles';
+import { PermissionsCache } from '../../auth/permissions-cache.service';
+import { CartEventsService } from '../approvals/cart-events.service';
+import { approvalRules } from '../approvals/approval-rules';
 import type { DB } from '../../database/database.types';
 import { TenantDatabase } from '../../database/tenant-database.service';
 import { CustomersService } from '../customers/customers.service';
@@ -13,8 +15,12 @@ import { DebtsService } from '../debts/debts.service';
 import { DeliveriesService } from '../deliveries/deliveries.service';
 import { RegisterSessionsService } from '../registers/register-sessions.service';
 import { SalesService } from '../sales/sales.service';
+import { receiptSettings, requiredFields } from '../settings/policies';
+import { effectivePermissions } from '../../common/permissions';
+import { activeTaxDefs } from '../settings/taxes.service';
 import {
   ResolveSyncDto,
+  SyncCartEventPayload,   
   SyncCashMovementPayload,
   SyncClockInPayload,
   SyncClosePayload,
@@ -50,6 +56,8 @@ export class SyncService {
     private readonly wallets: WalletService,
     private readonly debts: DebtsService,
     private readonly deliveries: DeliveriesService,
+    private readonly access: PermissionsCache,
+    private readonly cartEvents: CartEventsService,
   ) {}
 
   // ─── Push ──────────────────────────────────────────────────────────────────────
@@ -122,13 +130,22 @@ export class SyncService {
       }
       case 'register.cash_movement': {
         const p = await parse(SyncCashMovementPayload, op.payload, 'id');
-        await this.registers.recordCashMovement(auth, p.sessionId, p);
+        await this.registers.recordCashMovement(auth, p.sessionId, { ...p, managerApproval: undefined }, { approvedById: p.approvedById ?? null, flags });
         return p.id!;
       }
       case 'register.close': {
         const p = await parse(SyncClosePayload, op.payload);
-        await this.registers.close(auth, p.sessionId, { countedCashMinor: p.countedCashMinor, note: p.note }, { occurredAt });
+        await this.registers.close(
+          auth,
+          p.sessionId,
+          { countedCashMinor: p.countedCashMinor, note: p.note },
+          { occurredAt, offline: { approvedById: p.approvedById ?? null, flags } },
+        );
         return p.sessionId;
+      }
+      case 'cart.event': {
+        const p = await parse(SyncCartEventPayload, op.payload, 'id');
+        return (await this.cartEvents.record(auth, { ...p, occurredAt: op.occurredAt })).id;
       }
       case 'customer.create': {
         const p = await parse(SyncCustomerPayload, op.payload, 'id');
@@ -138,8 +155,8 @@ export class SyncService {
         const p = await parse(SyncSalePayload, op.payload, 'id');
         const sale = await this.sales.create(
           auth,
-          { ...p, occurredAt: op.occurredAt, managerApproval: undefined },
-          { offline: { registerSessionId: p.registerSessionId, approvedById: p.approvedById ?? null, flags } },
+          { ...p, occurredAt: op.occurredAt, managerApproval: undefined, taxLines: undefined } as SyncSalePayload,
+          { offline: { registerSessionId: p.registerSessionId, approvedById: p.approvedById ?? null, flags, taxLines: p.taxLines } },
         );
         return sale.id;
       }
@@ -163,14 +180,17 @@ export class SyncService {
   /** The staff member who acted offline. The device's own login proves the organization. */
   private async actorContext(device: AuthContext, actorId: string): Promise<AuthContext> {
     const actor = await this.tenantDb.forOrganization(device.organizationId, (trx) =>
-      trx.selectFrom('users').select(['id', 'role', 'default_location_id', 'is_active']).where('id', '=', actorId).executeTakeFirst(),
+      trx.selectFrom('users').select(['id', 'default_location_id']).where('id', '=', actorId).executeTakeFirst(),
     );
-    if (!actor) throw new NotFoundException({ error: 'UNKNOWN_ACTOR', message: 'The staff member on this operation does not exist' });
-    // Deactivated since? The operation still happened while they worked here: accept it.
+    const access = actor ? await this.access.forUser(device.organizationId, actor.id) : null;
+    if (!actor || !access) throw new NotFoundException({ error: 'UNKNOWN_ACTOR', message: 'The staff member on this operation does not exist' });
+    // Deactivated since? The operation still happened while they worked here: accept it, with their role's permissions.
     return {
       userId: actor.id,
       organizationId: device.organizationId,
-      role: actor.role,
+      role: access.kind,
+      roleId: access.roleId,
+      permissions: access.permissions,
       locationId: actor.default_location_id ?? device.locationId,
       sessionId: device.sessionId,
     };
@@ -197,7 +217,7 @@ export class SyncService {
           flags: outcome.flags,
           error_code: outcome.error?.code ?? null,
           error_message: outcome.error?.message ?? null,
-          payload: JSON.stringify(op.payload),
+          payload: JSON.stringify(withoutSecrets(op.payload)),
         })
         .onConflict((oc) => oc.columns(['organization_id', 'op_id']).doNothing())
         .execute(),
@@ -209,7 +229,7 @@ export class SyncService {
   /** Everything a till needs to keep selling offline, changed since the last pull. */
   async pull(device: AuthContext, query: SyncPullQueryDto): Promise<SyncPullDto> {
     const since = query.since ? new Date(query.since) : null;
-    const showCost = isSupervisor(device.role);
+    const showCost = device.permissions.has('costs.view');
 
     return this.tenantDb.transaction(async (trx) => {
       const { now } = await sql<{ now: Date }>`select now() as now`.execute(trx).then((r) => r.rows[0]!);
@@ -217,9 +237,22 @@ export class SyncService {
       const [org, products, customers, wallets, debts, stock, users, registers] = await Promise.all([
         trx
           .selectFrom('organizations')
-          .select(['name', 'currency', 'timezone', 'enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo'])
+          .select(['name', 'currency', 'timezone', 'country_code', 'approval_rules', 'default_credit_terms_days', 'enabled_order_types', 'credit_limit_mode', 'default_credit_limit_kobo', 'enabled_payment_methods', 'enabled_modules', 'wallet_cash_topups', 'required_fields', 'receipt_settings'])
           .executeTakeFirstOrThrow(),
-        trx.selectFrom('products').selectAll().$if(since !== null, (qb) => qb.where('updated_at', '>=', since!)).orderBy('name').execute(),
+        // A changed pack size (a new carton price) counts as a change to its product.
+        trx
+          .selectFrom('products')
+          .selectAll()
+          .$if(since !== null, (qb) =>
+            qb.where((eb) =>
+              eb.or([
+                eb('updated_at', '>=', since!),
+                eb('id', 'in', eb.selectFrom('product_units').select('product_id').where('updated_at', '>=', since!)),
+              ]),
+            ),
+          )
+          .orderBy('name')
+          .execute(),
         trx.selectFrom('customers').selectAll().$if(since !== null, (qb) => qb.where('updated_at', '>=', since!)).orderBy('name').execute(),
         trx
           .selectFrom('customer_wallets')
@@ -239,13 +272,28 @@ export class SyncService {
           .$if(!!query.locationId, (qb) => qb.where('location_id', '=', query.locationId!))
           .execute(),
         trx
-          .selectFrom('users')
-          .select(['id', 'full_name', 'role', 'is_active', 'default_location_id', 'updated_at', sql<boolean>`pin_hash is not null`.as('has_pin')])
-          .$if(since !== null, (qb) => qb.where('updated_at', '>=', since!))
+          .selectFrom('users as u')
+          .innerJoin('roles as r', 'r.id', 'u.role_id')
+          .select([
+            'u.id',
+            'u.full_name',
+            'u.role',
+            'u.role_id',
+            'r.name as role_name',
+            'r.permissions',
+            'u.is_active',
+            'u.default_location_id',
+            sql<boolean>`u.pin_hash is not null`.as('has_pin'),
+            sql<string[]>`coalesce((select array_agg(b.location_id::text) from user_branches b where b.user_id = u.id), '{}')`.as('branch_ids'),
+          ])
+          // Roles change permissions for everyone on them, so staff are always sent in full.
           .execute(),
         trx.selectFrom('registers').selectAll().$if(since !== null, (qb) => qb.where('updated_at', '>=', since!)).execute(),
       ]);
 
+      const packSizes = products.length
+        ? await trx.selectFrom('product_units').selectAll().where('product_id', 'in', products.map((p) => p.id)).orderBy('factor').execute()
+        : [];
       return {
         serverTime: now,
         nextSince: new Date(now.getTime() - PULL_OVERLAP_MS),
@@ -257,6 +305,16 @@ export class SyncService {
           enabledOrderTypes: org.enabled_order_types,
           creditLimitMode: org.credit_limit_mode,
           defaultCreditLimitMinor: org.default_credit_limit_kobo,
+          countryCode: org.country_code,
+          enabledPaymentMethods: org.enabled_payment_methods,
+          enabledModules: org.enabled_modules,
+          walletCashTopUps: org.wallet_cash_topups,
+          requiredFields: { ...requiredFields(org.required_fields) },
+          receipt: { ...receiptSettings(org.receipt_settings) },
+          approvalRules: { ...approvalRules(org.approval_rules) },
+          defaultCreditTermsDays: org.default_credit_terms_days,
+          taxes: await activeTaxDefs(trx),
+          bankAccounts: (await this.bankAccounts(trx)).filter((a) => a.isActive),
         },
         products: products.map((p) => ({
           id: p.id,
@@ -274,6 +332,25 @@ export class SyncService {
           createdAt: p.created_at,
           updatedAt: p.updated_at,
           stockQuantity: null,
+          itemType: p.item_type,
+          isSellable: p.is_sellable,
+          isPurchasable: p.is_purchasable,
+          tracksBatches: p.tracks_batches,
+          expiryWarningDays: p.expiry_warning_days,
+          averageCostMinor: showCost ? Math.round(Number(p.average_cost) * 100) / 100 : null,
+          packSizes: packSizes
+            .filter((u) => u.product_id === p.id)
+            .map((u) => ({
+              id: u.id,
+              name: u.name,
+              factor: u.factor,
+              barcode: u.barcode,
+              sellingPriceMinor: u.selling_price_kobo,
+              wholesalePriceMinor: u.wholesale_price_kobo,
+              isActive: u.is_active,
+            })),
+          purchaseUnitId: p.purchase_unit_id,
+          displayUnitId: p.display_unit_id,
         })),
         customers: customers.map((c) => ({
           id: c.id,
@@ -282,6 +359,7 @@ export class SyncService {
           type: c.type,
           address: c.address,
           creditLimitMinor: c.credit_limit_kobo,
+          creditTermsDays: c.credit_terms_days,
           isActive: c.is_active,
           updatedAt: c.updated_at,
         })),
@@ -291,6 +369,10 @@ export class SyncService {
         users: users.map((u) => ({
           id: u.id,
           fullName: u.full_name,
+          roleId: u.role_id,
+          roleName: u.role_name,
+          permissions: [...effectivePermissions(u.role, u.permissions)],
+          branchIds: u.branch_ids,
           role: u.role,
           isActive: u.is_active,
           hasPin: u.has_pin,
@@ -299,6 +381,23 @@ export class SyncService {
         registers: registers.map((r) => ({ id: r.id, name: r.name, locationId: r.location_id, isActive: r.is_active })),
       };
     });
+  }
+
+  private async bankAccounts(trx: Trx) {
+    const [accounts, branches] = await Promise.all([
+      trx.selectFrom('bank_accounts').selectAll().orderBy('is_default', 'desc').orderBy('created_at').execute(),
+      trx.selectFrom('bank_account_branches').select(['bank_account_id', 'location_id']).execute(),
+    ]);
+    return accounts.map((a) => ({
+      id: a.id,
+      bankName: a.bank_name,
+      accountName: a.account_name,
+      accountNumber: a.account_number,
+      allBranches: a.all_branches,
+      branchIds: branches.filter((b) => b.bank_account_id === a.id).map((b) => b.location_id),
+      isDefault: a.is_default,
+      isActive: a.is_active,
+    }));
   }
 
   // ─── Review ────────────────────────────────────────────────────────────────────
@@ -415,4 +514,17 @@ function describe(err: HttpException): { code: string; message: string } {
   const custom = typeof body.error === 'string' && /^[A-Z_]+$/.test(body.error) ? body.error : null;
   const message = Array.isArray(body.message) ? body.message.join('; ') : String(body.message ?? err.message);
   return { code: custom ?? STATUS_CODES[err.getStatus()] ?? `HTTP_${err.getStatus()}`, message };
+}
+
+/** PINs must never be stored: strip anything PIN-like from a payload before it is logged. */
+function withoutSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([k]) => !/^(pin|currentPin|newPin|managerApproval|password)$/i.test(k))
+        .map(([k, v]) => [k, withoutSecrets(v)]),
+    );
+  }
+  return value;
 }

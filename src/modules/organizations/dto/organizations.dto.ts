@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayMinSize, ArrayUnique, IsArray, IsIn, IsInt, IsOptional, Max, Min, ValidateIf } from 'class-validator';
+import { ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsOptional, Max, Min, ValidateIf } from 'class-validator';
 import { ORDER_TYPES, type OrderType } from '../../../database/database.types';
 
 export const CREDIT_LIMIT_MODES = ['soft', 'hard'] as const;
@@ -31,6 +31,13 @@ export class OrganizationDto {
   /** Local hour (0–23) the daily digest is sent. */
   dailyDigestHour!: number;
 
+  /** Whether wallets can be topped up with cash at the till (otherwise transfer only). */
+  walletCashTopUps!: boolean;
+
+  /** Days customers have to pay credit, unless they have their own terms. Null = no due date. */
+  @ApiProperty({ type: Number, nullable: true })
+  defaultCreditTermsDays!: number | null;
+
   createdAt!: Date;
 }
 
@@ -61,4 +68,13 @@ export class UpdateOrganizationSettingsDto {
   @ValidateIf((o: UpdateOrganizationSettingsDto) => o.dailyDigestHour !== undefined)
   @IsInt() @Min(0) @Max(23)
   dailyDigestHour?: number;
+
+  @ValidateIf((o: UpdateOrganizationSettingsDto) => o.walletCashTopUps !== undefined)
+  @IsBoolean()
+  walletCashTopUps?: boolean;
+
+  /** Null = credit has no due date. */
+  @ApiProperty({ type: Number, nullable: true, required: false })
+  @IsOptional() @IsInt() @Min(0) @Max(3650)
+  defaultCreditTermsDays?: number | null;
 }

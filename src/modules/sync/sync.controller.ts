@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../../auth/auth.types';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
-import { Roles } from '../../auth/decorators/roles.decorator';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
 import {
   ResolveSyncDto,
   SyncPullDto,
@@ -45,7 +45,7 @@ export class SyncController {
   }
 
   @Get('review')
-  @Roles('owner', 'manager')
+  @RequirePermission('sync.review')
   @ApiOperation({
     summary: 'Offline operations needing attention',
     description: 'Rejected operations, and applied ones with flags (e.g. sold at an old price, wallet shortfall moved to credit). Unresolved by default.',
@@ -57,7 +57,7 @@ export class SyncController {
 
   @Post('review/:opId/resolve')
   @HttpCode(HttpStatus.OK)
-  @Roles('owner', 'manager')
+  @RequirePermission('sync.review')
   @ApiOperation({ summary: 'Mark a reviewed operation as dealt with', description: 'Say what was done. Recorded permanently.' })
   @ApiOkResponse({ type: SyncReviewItemDto })
   resolve(@CurrentUser() auth: AuthContext, @Param('opId', ParseUUIDPipe) opId: string, @Body() dto: ResolveSyncDto): Promise<SyncReviewItemDto> {

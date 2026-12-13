@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { OrgPolicies } from '../settings/org-policies.service';
 import { sql, Transaction } from 'kysely';
 import type { AuthContext } from '../../auth/auth.types';
 import { uuidv7 } from '../../common/ids/uuidv7';
@@ -27,10 +28,15 @@ export class WalletService {
     private readonly ledger: WalletLedger,
     private readonly registers: RegisterSessionsService,
     private readonly events: EventPublisher,
+    private readonly policies: OrgPolicies,
   ) {}
 
   /** WAL-01. Staff-initiated for MVP (Decision Q3). */
   async topUp(auth: AuthContext, customerId: string, dto: TopUpWalletDto): Promise<WalletOperationResultDto> {
+    const policy = await this.policies.get(auth.organizationId);
+    if (!policy.paymentMethods.has('wallet')) throw new BadRequestException('Customer wallets are switched off for this business');
+    if (dto.method === 'cash' && !policy.walletCashTopUps) throw new BadRequestException('This business only accepts wallet top-ups by transfer');
+    if (dto.method === 'transfer' && !policy.paymentMethods.has('transfer')) throw new BadRequestException('Transfer payments are switched off for this business');
     return this.tenantDb.transaction(async (trx) => {
       if (dto.id && (await this.ledger.exists(trx, dto.id))) return this.result(trx, customerId, dto.id, true);
       const id = dto.id ?? uuidv7();
